@@ -120,7 +120,7 @@ curl -s "${AUTH[@]}" -X DELETE $B/api/channels/ch_123
 | `tags`, `evergreen` | |
 | `source` | `manual` or `autopilot` |
 | `media` | Array of asset ids from `POST /api/media` |
-| `attempts`, `deliveries[]`, `lastError` | Publishing state. A delivery with `unknown: true` timed out after sending; the next attempt reconciles before re-posting |
+| `attempts`, `deliveries[]`, `lastError` | Publishing state. A delivery with `unknown: true` timed out after sending; the next attempt reconciles before re-posting. A successful one carries `receiptId` |
 | `meta` | For autopilot posts: `{ topicId, topic, generatedBy, fallbackReason }` |
 | `createdAt`, `updatedAt`, `publishedAt` | |
 
@@ -202,6 +202,28 @@ Runs those same per-channel checks without publishing or changing the post. Retu
 curl -s "${AUTH[@]}" -X POST $B/api/posts/post_123/validate
 # {"postId":"post_123","ok":false,"channels":[{"channelId":"ch_x","channelType":"x","ok":false,"errors":["X post is 400 characters; the limit is 280"]}]}
 ```
+
+---
+
+## Proof Ledger
+
+Every successful delivery writes a signed receipt (Ed25519). See [Proof Ledger](Proof-Ledger).
+
+### `GET /api/receipts?postId=&channelId=`
+
+Lists receipts, oldest first.
+
+### `GET /api/receipts/:id`
+
+One receipt as JSON — this is the file you verify.
+
+### `POST /api/receipts/verify`
+
+Body: a receipt. Returns `{ "valid": true, "reason": null }` or `{ "valid": false, "reason": "…" }`.
+
+### `GET /api/receipts/key`
+
+The public signing key: `{ alg, keyId, publicKey, publicKeyPem }`.
 
 ---
 
