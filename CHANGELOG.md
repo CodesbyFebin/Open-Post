@@ -58,6 +58,12 @@ All notable changes to this project are documented here. The format is based on 
 ### RC2.3 — ten new adapters
 - `mastodon`, `telegram`, `discord`, `wordpress`, `facebook`, `threads`, `instagram`, `pinterest`, `youtube`, `tiktok` — each with limits in the registry, a `docs/Setup-*.md` page, id validation and a timeout. Mastodon, Telegram, Discord, WordPress upload files; Instagram, Threads, Pinterest, Facebook and TikTok fetch them by URL; YouTube uses a resumable upload.
 
+### RC2.2b — media upload for X and LinkedIn
+- X: `POST https://api.x.com/2/media/upload` (multipart, `media_category` `tweet_image`/`tweet_gif`), ids attached to the first tweet only. Works with the OAuth 2.0 user token or OAuth 1.0a.
+- LinkedIn: Images API — `initializeUpload` → `PUT` the bytes to the returned `uploadUrl` → post with `shareMediaCategory: IMAGE` and the `urn:li:image:…` URN. `LINKEDIN_VERSION` (default `202606`) sets the `LinkedIn-Version` header.
+- The registry now says which media kinds each driver actually uploads (`mediaUploadKinds`); video on X and LinkedIn is refused by validation with a clear message.
+- New tests in `test/rc2.test.js` (3).
+
 ### RC2.4 — reconciliation
 - A request that times out after sending is recorded with `unknown: true`; before the retry the driver's `reconcile()` (Mastodon) checks whether the post already exists, and the result is used instead of posting again.
 - New `test/rc2.test.js` (12 tests).

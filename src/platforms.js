@@ -18,23 +18,23 @@ const charCount = (s) => [...String(s == null ? '' : s)].length;
 // `mediaUpload: true` means the driver in this repo actually uploads the file.
 // Without it a post that carries media is refused with a clear message (validation).
 const PLATFORMS = {
-  x: { label: 'X', textLimit: 280, thread: true, media: ['image', 'video', 'gif'], maxMedia: 4, maxMediaBytes: 5 * 1024 * 1024 },
-  linkedin: { label: 'LinkedIn', textLimit: 3000, thread: false, media: ['image', 'video'], maxMedia: 9, maxMediaBytes: 200 * 1024 * 1024 },
+  x: { label: 'X', textLimit: 280, thread: true, media: ['image', 'video', 'gif'], mediaUpload: true, mediaUploadKinds: ['image', 'gif'], maxMedia: 4, maxMediaBytes: 5 * 1024 * 1024 },
+  linkedin: { label: 'LinkedIn', textLimit: 3000, thread: false, media: ['image', 'video'], mediaUpload: true, mediaUploadKinds: ['image'], maxMedia: 9, maxMediaBytes: 200 * 1024 * 1024 },
   reddit: { label: 'Reddit', textLimit: 40000, titleLimit: 300, thread: false, media: ['image'], maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
   bluesky: { label: 'Bluesky', textLimit: 300, thread: false, media: ['image'], maxMedia: 4, maxMediaBytes: 1 * 1024 * 1024 },
   webhook: { label: 'Webhook', textLimit: null, thread: false, media: [] },
-  sandbox: { label: 'Sandbox', textLimit: null, thread: true, media: ['image', 'video', 'gif'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+  sandbox: { label: 'Sandbox', textLimit: null, thread: true, media: ['image', 'video', 'gif'], mediaUpload: true, mediaUploadKinds: ['image', 'video', 'gif'], maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
 
-  mastodon: { label: 'Mastodon', textLimit: 500, thread: true, media: ['image', 'video'], mediaUpload: true, maxMedia: 4, maxMediaBytes: 16 * 1024 * 1024 },
-  telegram: { label: 'Telegram', textLimit: 4096, thread: false, media: ['image'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 10 * 1024 * 1024 },
-  discord: { label: 'Discord', textLimit: 2000, thread: false, media: ['image', 'video'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
-  wordpress: { label: 'WordPress', textLimit: null, titleLimit: 200, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
-  facebook: { label: 'Facebook', textLimit: 63206, thread: false, media: ['image'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
-  threads: { label: 'Threads', textLimit: 500, thread: true, media: ['image'], mediaUpload: true, maxMedia: 20, maxMediaBytes: 8 * 1024 * 1024 },
-  instagram: { label: 'Instagram', textLimit: 2200, thread: false, media: ['image', 'video'], mediaUpload: true, requiresMedia: true, maxMedia: 10, maxMediaBytes: 100 * 1024 * 1024 },
-  pinterest: { label: 'Pinterest', textLimit: 500, titleLimit: 100, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, requiresMedia: true, maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
-  youtube: { label: 'YouTube', textLimit: 5000, titleLimit: 100, requiresTitle: true, thread: false, media: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
-  tiktok: { label: 'TikTok', textLimit: 2200, thread: false, media: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
+  mastodon: { label: 'Mastodon', textLimit: 500, thread: true, media: ['image', 'video'], mediaUpload: true, mediaUploadKinds: ['image', 'video'], maxMedia: 4, maxMediaBytes: 16 * 1024 * 1024 },
+  telegram: { label: 'Telegram', textLimit: 4096, thread: false, media: ['image'], mediaUpload: true, mediaUploadKinds: ['image'], maxMedia: 10, maxMediaBytes: 10 * 1024 * 1024 },
+  discord: { label: 'Discord', textLimit: 2000, thread: false, media: ['image', 'video'], mediaUpload: true, mediaUploadKinds: ['image', 'video'], maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+  wordpress: { label: 'WordPress', textLimit: null, titleLimit: 200, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, mediaUploadKinds: ['image'], maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
+  facebook: { label: 'Facebook', textLimit: 63206, thread: false, media: ['image'], mediaUpload: true, mediaUploadKinds: ['image'], maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+  threads: { label: 'Threads', textLimit: 500, thread: true, media: ['image'], mediaUpload: true, mediaUploadKinds: ['image'], maxMedia: 20, maxMediaBytes: 8 * 1024 * 1024 },
+  instagram: { label: 'Instagram', textLimit: 2200, thread: false, media: ['image', 'video'], mediaUpload: true, mediaUploadKinds: ['image', 'video'], requiresMedia: true, maxMedia: 10, maxMediaBytes: 100 * 1024 * 1024 },
+  pinterest: { label: 'Pinterest', textLimit: 500, titleLimit: 100, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, mediaUploadKinds: ['image'], requiresMedia: true, maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
+  youtube: { label: 'YouTube', textLimit: 5000, titleLimit: 100, requiresTitle: true, thread: false, media: ['video'], mediaUpload: true, mediaUploadKinds: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
+  tiktok: { label: 'TikTok', textLimit: 2200, thread: false, media: ['video'], mediaUpload: true, mediaUploadKinds: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
 };
 
 /** Capabilities for a channel type, or null when the type is unknown. */
@@ -103,6 +103,7 @@ function validateForChannel(channel, post) {
     if (media.length > (caps.maxMedia || 0)) errors.push(`${label} allows ${caps.maxMedia || 0} media file(s); this post has ${media.length}`);
     for (const m of media) {
       if (!caps.media.includes(m.kind)) errors.push(`${label} does not accept ${m.kind} files`);
+      else if (Array.isArray(caps.mediaUploadKinds) && !caps.mediaUploadKinds.includes(m.kind)) errors.push(`${label}: ${m.kind} upload is not implemented yet`);
       else if (caps.maxMediaBytes && m.bytes > caps.maxMediaBytes) errors.push(`${label} ${m.kind} is ${m.bytes} bytes; the limit is ${caps.maxMediaBytes}`);
     }
   } else if (caps.requiresMedia) {

@@ -138,23 +138,86 @@ test('RC2.2: a post carries media ids and validation applies per platform', asyn
   const up = await fetch(`${ctx.base}/api/media`, { method: 'POST', headers: { 'Content-Type': 'image/png', Authorization: 'Bearer test-token' }, body: Buffer.from('pixels') });
   const asset = (await up.json()).asset;
   const x = await ctx.api('POST', '/api/channels', { type: 'x', name: 'x' });
+  const bsky = await ctx.api('POST', '/api/channels', { type: 'bluesky', name: 'bsky' });
   const sb = await ctx.api('POST', '/api/channels', { type: 'sandbox', name: 'sb' });
 
   assert.equal((await ctx.api('POST', '/api/posts', { content: 'hi', channelIds: [x.body.id], media: ['asset_nope'] })).status, 400);
-  const p = await ctx.api('POST', '/api/posts', { content: 'hi', channelIds: [x.body.id, sb.body.id], media: [asset.id] });
+  const p = await ctx.api('POST', '/api/posts', { content: 'hi', channelIds: [x.body.id, bsky.body.id, sb.body.id], media: [asset.id] });
   assert.equal(p.status, 201);
   assert.deepEqual(p.body.media, [asset.id]);
 
   const v = await ctx.api('POST', `/api/posts/${p.body.id}/validate`);
   const byType = Object.fromEntries(v.body.channels.map((c) => [c.channelType, c]));
-  assert.equal(byType.x.ok, false);
-  assert.match(byType.x.errors.join(' '), /media publishing is not implemented yet/);
+  assert.equal(byType.x.ok, true, 'X accepts an image');
   assert.equal(byType.sandbox.ok, true, 'sandbox accepts media');
+  assert.equal(byType.bluesky.ok, false);
+  assert.match(byType.bluesky.errors.join(' '), /media publishing is not implemented yet/);
 
   // An Instagram post without media is refused, with media it is valid (needs PUBLIC_URL to publish).
   const ig = await ctx.api('POST', '/api/channels', { type: 'instagram', name: 'ig' });
   const noMedia = await ctx.api('POST', '/api/posts', { content: 'hello', channelIds: [ig.body.id] });
   assert.match((await ctx.api('POST', `/api/posts/${noMedia.body.id}/validate`)).body.channels[0].errors.join(' '), /needs at least one image or video/);
+});
+
+test('RC2.2: X and LinkedIn accept images but refuse video upload for now', async (t) => {
+  const ctx = await startApp();
+  t.after(() => ctx.close());
+  const mk = async (contentType, body) => (await (await fetch(`${ctx.base}/api/media`, { method: 'POST', headers: { 'Content-Type': contentType, Authorization: 'Bearer test-token' }, body })).json()).asset;
+  const img = await mk('image/png', Buffer.from('png-bytes'));
+  const vid = await mk('video/mp4', Buffer.from('mp4-bytes'));
+  const x = await ctx.api('POST', '/api/channels', { type: 'x', name: 'x' });
+  const li = await ctx.api('POST', '/api/channels', { type: 'linkedin', name: 'li' });
+
+  const okPost = await ctx.api('POST', '/api/posts', { content: 'pic', channelIds: [x.body.id, li.body.id], media: [img.id] });
+  assert.equal((await ctx.api('POST', `/api/posts/${okPost.body.id}/validate`)).body.ok, true, 'an image is valid on both');
+
+  const vidPost = await ctx.api('POST', '/api/posts', { content: 'clip', channelIds: [x.body.id, li.body.id], media: [vid.id] });
+  const v = await ctx.api('POST', `/api/posts/${vidPost.body.id}/validate`);
+  for (const c of v.body.channels) {
+    assert.equal(c.ok, false, `${c.channelType} refuses video`);
+    assert.match(c.errors.join(' '), /video upload is not implemented yet/);
+  }
+});
+
+test('RC2.2: X uploads media to /2/media/upload and attaches the id to the first tweet', async () => {
+  const f = fakeFetch({
+    'api.x.com/2/media/upload': [200, { data: { id: 'media-77' } }],
+    'api.twitter.com/2/tweets': (url, init, calls) => [201, { data: { id: `t${calls.length}` } }],
+  });
+  const dir = tmpDir();
+  const v = new MediaVault({ store: openStore({ dataDir: dir, driver: 'json' }), dir: `${dir}/media` });
+  const put = v.put({ data: Buffer.from('png'), contentType: 'image/png', filename: 'pic.png' });
+  const media = { ...put.asset, path: `${v.dir}/${put.asset.file}`, url: null };
+  const r = await drivers.publish({ id: 'c', name: 'x', type: 'x' }, P('hello\n---\nsecond', { media: [media] }), { env: { X_OAUTH2_USER_TOKEN: 'u' }, fetch: f });
+  assert.deepEqual(r.remoteIds, ['t2', 't3']);
+  assert.equal(f.calls[0].url, 'https://api.x.com/2/media/upload');
+  assert.equal(f.calls[0].init.headers.Authorization, 'Bearer u');
+  const first = JSON.parse(f.calls[1].init.body);
+  assert.deepEqual(first.media.media_ids, ['media-77']);
+  assert.equal(first.media.media_ids.length, 1, 'media is attached to the first tweet only');
+  assert.equal(JSON.parse(f.calls[2].init.body).media, undefined, 'the second tweet carries no media');
+});
+
+test('RC2.2: LinkedIn initializes an image upload, PUTs the bytes and posts with the image URN', async () => {
+  const f = fakeFetch({
+    'rest/images?action=initializeUpload': [200, { value: { uploadUrl: 'https://api.linkedin.com/dms/upload/1', image: 'urn:li:image:ABC' } }],
+    'dms/upload': [201, {}],
+    'api.linkedin.com/v2/ugcPosts': [201, { id: 'urn:li:share:1' }],
+  });
+  const dir = tmpDir();
+  const v = new MediaVault({ store: openStore({ dataDir: dir, driver: 'json' }), dir: `${dir}/media` });
+  const put = v.put({ data: Buffer.from('png'), contentType: 'image/png', filename: 'pic.png' });
+  const media = { ...put.asset, path: `${v.dir}/${put.asset.file}`, url: null };
+  const r = await drivers.publish({ id: 'c', name: 'li', type: 'linkedin' }, P('hello', { media: [media] }), { env: { LINKEDIN_ACCESS_TOKEN: 'a', LINKEDIN_AUTHOR_URN: 'urn:li:person:1' }, fetch: f });
+  assert.equal(r.remoteId, 'urn:li:share:1');
+  assert.equal(f.calls[0].url, 'https://api.linkedin.com/rest/images?action=initializeUpload');
+  assert.equal(JSON.parse(f.calls[0].init.body).initializeUploadRequest.owner, 'urn:li:person:1');
+  assert.equal(f.calls[0].init.headers['LinkedIn-Version'], '202606');
+  assert.equal(f.calls[1].method, undefined);
+  assert.equal(f.calls[1].init.method, 'PUT');
+  const share = JSON.parse(f.calls[2].init.body).specificContent['com.linkedin.ugc.ShareContent'];
+  assert.equal(share.shareMediaCategory, 'IMAGE');
+  assert.deepEqual(share.media, [{ status: 'READY', media: 'urn:li:image:ABC' }]);
 });
 
 // ---------- RC2.3: the ten new adapters ----------

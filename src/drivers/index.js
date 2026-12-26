@@ -88,20 +88,39 @@ function oauth1Header({ method, url, consumerKey, consumerSecret, token, tokenSe
   return `OAuth ${Object.keys(p).sort().map((k) => `${pct(k)}="${pct(p[k])}"`).join(', ')}`;
 }
 
-async function publishX(channel, post, { fetch, env, progress, onProgress }) {
+async function publishX(channel, post, { fetch, env, progress, onProgress, accessToken }) {
   const get = envFor(channel, env);
   const url = 'https://api.twitter.com/2/tweets';
-  const auth = () => (get('OAUTH2_USER_TOKEN')
-    ? `Bearer ${get('OAUTH2_USER_TOKEN')}`
+  const token = accessToken || get('OAUTH2_USER_TOKEN');
+  const auth = () => (token
+    ? `Bearer ${token}`
     : oauth1Header({ method: 'POST', url, consumerKey: get('API_KEY'), consumerSecret: get('API_SECRET'), token: get('ACCESS_TOKEN'), tokenSecret: get('ACCESS_SECRET') }));
   const caps = capabilities('x');
   const parts = threadParts(post, 'x');
   for (const p of parts) if (charCount(p) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(p)}). Shorten it or split with a line containing ---`);
+  const media = mediaOf(post);
+  for (const m of media) if (m.kind === 'video') throw new Error('X video upload is not implemented yet — images and GIFs only');
   // Resume a half-published thread instead of posting its first tweets again. Progress is only
   // reused when it was recorded for this exact thread text.
   const { contentHash, ids } = threadCheckpoint(parts, progress);
+  // Media goes on the first tweet only, and only when that tweet has not been posted yet.
+  let mediaIds = null;
+  if (media.length && ids.length === 0) {
+    mediaIds = [];
+    for (const m of media) {
+      const form = new FormData();
+      form.append('media', mediaBlob(m), m.filename || m.id);
+      form.append('media_category', m.kind === 'gif' ? 'tweet_gif' : 'tweet_image');
+      const res = await fetch('https://api.x.com/2/media/upload', { method: 'POST', headers: { Authorization: auth() }, body: form });
+      const data = await ok(res, 'X media');
+      const mediaId = data && data.data && (data.data.id || data.data.media_id_string);
+      if (!mediaId) throw new Error('X media upload returned no media id');
+      mediaIds.push(String(mediaId));
+    }
+  }
   for (let i = ids.length; i < parts.length; i++) {
     const body = { text: parts[i] };
+    if (i === 0 && mediaIds && mediaIds.length) body.media = { media_ids: mediaIds };
     if (ids.length) body.reply = { in_reply_to_tweet_id: ids[ids.length - 1] };
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth() }, body: JSON.stringify(body) });
     const data = await ok(res, 'X API');
@@ -114,18 +133,42 @@ async function publishX(channel, post, { fetch, env, progress, onProgress }) {
 }
 
 // ---------- LinkedIn UGC ----------
-async function publishLinkedIn(channel, post, { fetch, env }) {
+// LinkedIn Images API: initializeUpload → PUT the bytes to the returned uploadUrl → urn:li:image:…
+async function uploadLinkedInImage(media, { fetch, token, owner, version }) {
+  const init = await ok(await fetch('https://api.linkedin.com/rest/images?action=initializeUpload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'LinkedIn-Version': version, 'X-Restli-Protocol-Version': '2.0.0' },
+    body: JSON.stringify({ initializeUploadRequest: { owner } }),
+  }), 'LinkedIn image initialize');
+  const uploadUrl = init && init.value && init.value.uploadUrl;
+  const imageUrn = init && init.value && init.value.image;
+  if (!uploadUrl || !imageUrn) throw new Error('LinkedIn image upload did not return an uploadUrl and an image URN');
+  const put = await fetch(uploadUrl, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': media.contentType }, body: mediaBlob(media) });
+  if (!put.ok) throw new Error(`LinkedIn image upload failed: HTTP ${put.status}`);
+  return imageUrn;
+}
+
+async function publishLinkedIn(channel, post, { fetch, env, accessToken }) {
   const get = envFor(channel, env);
   const caps = capabilities('linkedin');
+  const token = accessToken || get('ACCESS_TOKEN');
+  const author = get('AUTHOR_URN');
+  const version = get('VERSION') || env.LINKEDIN_VERSION || '202606';
   const { text } = textFor(post, 'linkedin');
   if (charCount(text) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(text)})`);
+  const media = mediaOf(post);
+  for (const m of media) if (m.kind !== 'image') throw new Error('LinkedIn video upload is not implemented yet — images only');
+  const urns = [];
+  for (const m of media) urns.push(await uploadLinkedInImage(m, { fetch, token, owner: author, version }));
+  const shareContent = { shareCommentary: { text }, shareMediaCategory: urns.length ? 'IMAGE' : 'NONE' };
+  if (urns.length) shareContent.media = urns.map((urn) => ({ status: 'READY', media: urn }));
   const res = await fetch('https://api.linkedin.com/v2/ugcPosts', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${get('ACCESS_TOKEN')}`, 'X-Restli-Protocol-Version': '2.0.0' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Restli-Protocol-Version': '2.0.0' },
     body: JSON.stringify({
-      author: get('AUTHOR_URN'),
+      author,
       lifecycleState: 'PUBLISHED',
-      specificContent: { 'com.linkedin.ugc.ShareContent': { shareCommentary: { text }, shareMediaCategory: 'NONE' } },
+      specificContent: { 'com.linkedin.ugc.ShareContent': shareContent },
       visibility: { 'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC' },
     }),
   });
