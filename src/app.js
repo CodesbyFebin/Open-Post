@@ -6,6 +6,7 @@ const { HttpError } = require('./service');
 const drivers = require('./drivers');
 const llm = require('./llm');
 const { redact } = require('./redact');
+const platforms = require('./platforms');
 const pkg = require('../package.json');
 
 /** Small in-memory per-IP request limiter — no extra dependency (OP-12). */
@@ -68,6 +69,7 @@ function createApp(svc, { env = process.env } = {}) {
   app.get('/api/config', (req, res) => res.json({
     version: pkg.version, store: svc.store.kind, sandboxMode: svc.sandbox, aiProvider: (env.AI_PROVIDER || 'heuristic'),
     channelTypes: drivers.TYPES, defaultEnvPrefix: drivers.DEFAULT_PREFIX, personas: llm.PERSONAS, authRequired: !!env.API_TOKEN,
+    platforms: platforms.describe(),
   }));
 
   app.get('/api/channels', a(() => svc.listChannels()));
@@ -82,6 +84,7 @@ function createApp(svc, { env = process.env } = {}) {
   app.put('/api/posts/:id', a((req) => svc.updatePost(req.params.id, req.body)));
   app.delete('/api/posts/:id', a((req) => svc.deletePost(req.params.id)));
   app.post('/api/posts/:id/publish-now', a((req) => svc.publishPost(req.params.id)));
+  app.post('/api/posts/:id/validate', a((req) => svc.preflightPost(req.params.id)));
 
   app.get('/api/autopilot', a(() => svc.getAutopilot()));
   app.put('/api/autopilot', a((req) => svc.updateAutopilot(req.body)));

@@ -6,6 +6,8 @@
  */
 const crypto = require('crypto');
 const { assertSafeWebhookUrl } = require('../net-guard');
+// Limits and the per-platform text come from the registry — never from numbers in this file.
+const { normalizeType, textFor, threadParts, capabilities, charCount } = require('../platforms');
 
 const DEFAULT_PREFIX = { x: 'X', linkedin: 'LINKEDIN', reddit: 'REDDIT', bluesky: 'BLUESKY', webhook: 'WEBHOOK', sandbox: 'SANDBOX' };
 const TYPES = Object.keys(DEFAULT_PREFIX);
@@ -17,11 +19,6 @@ const REQUIRED = {
   webhook: [['URL']],
   sandbox: [[]],
 };
-
-function normalizeType(t) {
-  const v = String(t || '').toLowerCase();
-  return v === 'twitter' ? 'x' : v;
-}
 
 function envFor(channel, env = process.env) {
   const type = normalizeType(channel.type);
@@ -38,11 +35,6 @@ function credentialStatus(channel, env = process.env) {
   if (type === 'webhook' && channel.config && channel.config.url) return { ready: true, prefix, missing: [] };
   for (const set of sets) if (set.every((k) => get(k))) return { ready: true, prefix, missing: [] };
   return { ready: false, prefix, missing: sets[0].map((k) => `${prefix}_${k}`) };
-}
-
-function textFor(post, type) {
-  const o = (post.platformOverrides || {})[type] || (type === 'x' ? (post.platformOverrides || {}).twitter : null) || {};
-  return { text: (o.content || post.content || '').trim(), title: o.title, thread: o.thread };
 }
 
 async function ok(res, label) {
@@ -75,9 +67,9 @@ async function publishX(channel, post, { fetch, env, progress, onProgress }) {
   const auth = () => (get('OAUTH2_USER_TOKEN')
     ? `Bearer ${get('OAUTH2_USER_TOKEN')}`
     : oauth1Header({ method: 'POST', url, consumerKey: get('API_KEY'), consumerSecret: get('API_SECRET'), token: get('ACCESS_TOKEN'), tokenSecret: get('ACCESS_SECRET') }));
-  const { text, thread } = textFor(post, 'x');
-  const parts = Array.isArray(thread) && thread.length ? thread : text.split(/\n-{3,}\n/).map((s) => s.trim()).filter(Boolean);
-  for (const p of parts) if ([...p].length > 280) throw new Error(`X post exceeds 280 characters (${[...p].length}). Shorten it or split with a line containing ---`);
+  const caps = capabilities('x');
+  const parts = threadParts(post, 'x');
+  for (const p of parts) if (charCount(p) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(p)}). Shorten it or split with a line containing ---`);
   // Resume a half-published thread instead of posting its first tweets again. Progress is only
   // reused when it was recorded for this exact thread text.
   const contentHash = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -100,8 +92,9 @@ async function publishX(channel, post, { fetch, env, progress, onProgress }) {
 // ---------- LinkedIn UGC ----------
 async function publishLinkedIn(channel, post, { fetch, env }) {
   const get = envFor(channel, env);
+  const caps = capabilities('linkedin');
   const { text } = textFor(post, 'linkedin');
-  if (text.length > 3000) throw new Error('LinkedIn post exceeds 3000 characters');
+  if (charCount(text) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(text)})`);
   const res = await fetch('https://api.linkedin.com/v2/ugcPosts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${get('ACCESS_TOKEN')}`, 'X-Restli-Protocol-Version': '2.0.0' },
@@ -139,8 +132,12 @@ async function publishReddit(channel, post, { fetch, env }) {
   const get = envFor(channel, env);
   const sr = (channel.config && channel.config.subreddit) || get('SUBREDDIT');
   if (!sr) throw new Error('Reddit channel needs config.subreddit (or REDDIT_SUBREDDIT)');
+  const caps = capabilities('reddit');
   const { text, title } = textFor(post, 'reddit');
-  const finalTitle = (title || text.split('\n')[0]).slice(0, 300);
+  const rawTitle = String(title || text.split('\n')[0] || '');
+  // An explicit title must fit; a title derived from the first line is trimmed to the limit.
+  if (typeof title === 'string' && charCount(title) > caps.titleLimit) throw new Error(`${caps.label} title exceeds ${caps.titleLimit} characters (${charCount(title)})`);
+  const finalTitle = [...rawTitle].slice(0, caps.titleLimit).join('');
   const token = await redditToken(get, fetch);
   const res = await fetch('https://oauth.reddit.com/api/submit', {
     method: 'POST',
@@ -174,8 +171,9 @@ function buildFacets(text) {
 async function publishBluesky(channel, post, { fetch, env }) {
   const get = envFor(channel, env);
   const service = get('SERVICE') || 'https://bsky.social';
+  const caps = capabilities('bluesky');
   const { text } = textFor(post, 'bluesky');
-  if ([...text].length > 300) throw new Error(`Bluesky post exceeds 300 characters (${[...text].length})`);
+  if (charCount(text) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(text)})`);
   const sres = await fetch(`${service}/xrpc/com.atproto.server.createSession`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier: get('IDENTIFIER'), password: get('APP_PASSWORD') }),

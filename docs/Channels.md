@@ -1,6 +1,6 @@
 # Channels
 
-A **channel** is one account on one network. Open Post never stores secrets in its database. Each channel has an **env prefix**, and the driver reads `<PREFIX>_<KEY>` from the environment. The Channels screen and `GET /api/channels` show `credentials.ready` and the list of `missing` variable *names*, never their values.
+A **channel** is one account on one network. Open Post never stores secrets in its database. Each channel has an **env prefix**, and the driver reads `<PREFIX>_<KEY>` from the environment. The Channels screen and `GET /api/channels` show `credentials.ready` and the list of `missing` variable *names*, never their values. Each channel also carries `capabilities` from the platform registry (`src/platforms.js`): its text limit, whether it takes threads, and which media it accepts.
 
 | Type | Default prefix | Setup guide |
 | --- | --- | --- |

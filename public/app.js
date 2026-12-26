@@ -32,6 +32,9 @@
     const [config, channels, posts, autopilot, analytics] = await Promise.all([api('GET', '/api/config'), api('GET', '/api/channels'), api('GET', '/api/posts'), api('GET', '/api/autopilot'), api('GET', '/api/analytics')]);
     Object.assign(S, { config, channels, posts, autopilot, analytics });
     $('#mode').textContent = `${config.sandboxMode ? 'SANDBOX MODE' : 'live'} · ${config.store} · ai: ${config.aiProvider}`;
+    // Character limits come from the server's platform registry, not from the markup.
+    const countTypes = { oX: 'x', oLinkedin: 'linkedin', oBluesky: 'bluesky' };
+    $$('.count').forEach((c) => { const cap = (config.platforms || {})[countTypes[c.dataset.for]]; if (cap && cap.textLimit) c.dataset.max = String(cap.textLimit); });
     render();
   }
 

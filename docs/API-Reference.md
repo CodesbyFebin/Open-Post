@@ -44,7 +44,7 @@ curl -s $B/api/health
 curl -s "${AUTH[@]}" $B/api/config
 ```
 
-Returns `version`, `store`, `sandboxMode`, `aiProvider`, `channelTypes` (`["x","linkedin","reddit","bluesky","webhook","sandbox"]`), `defaultEnvPrefix`, `personas` (key → `{ name, instruction }`) and `authRequired`.
+Returns `version`, `store`, `sandboxMode`, `aiProvider`, `channelTypes` (`["x","linkedin","reddit","bluesky","webhook","sandbox"]`), `defaultEnvPrefix`, `personas` (key → `{ name, instruction }`), `authRequired` and `platforms` — the capability registry: for each type `{ label, textLimit, titleLimit?, thread, media[], maxMedia?, maxMediaBytes? }`. The dashboard reads its character counters from it.
 
 ---
 
@@ -190,6 +190,17 @@ curl -s "${AUTH[@]}" -X POST $B/api/posts/post_123/publish-now
 ```
 
 If any channel failed and attempts remain, the post goes back to `scheduled` with backoff (see [Architecture](Architecture)).
+
+Each channel is checked against the platform registry before anything is sent: a post that is too long, uses a thread on a platform without threads, carries a title that is too long or a media kind the platform does not accept fails with that message and no network call is made.
+
+### `POST /api/posts/:id/validate`
+
+Runs those same per-channel checks without publishing or changing the post. Returns `{ postId, ok, channels: [{ channelId, channelType, ok, errors[] }] }`.
+
+```bash
+curl -s "${AUTH[@]}" -X POST $B/api/posts/post_123/validate
+# {"postId":"post_123","ok":false,"channels":[{"channelId":"ch_x","channelType":"x","ok":false,"errors":["X post is 400 characters; the limit is 280"]}]}
+```
 
 ---
 

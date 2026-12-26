@@ -30,6 +30,14 @@ async function publishMastodon(channel, post, { fetch, env }) {
 }
 ```
 
+**1b. Register its capabilities** in `src/platforms.js` — one entry per type:
+
+```js
+mastodon: { label: 'Mastodon', textLimit: 500, thread: false, media: ['image', 'video'], maxMedia: 4, maxMediaBytes: 16 * 1024 * 1024 },
+```
+
+That entry is what `validateForChannel()` checks, what `GET /api/config` serves and what the composer counts against. Read the limit from `capabilities('mastodon')` in the driver instead of writing the number twice.
+
 **2. Register it** in the three tables at the top of the file, and in `DRIVERS`:
 
 ```js
@@ -40,7 +48,7 @@ const DRIVERS = { ..., mastodon: publishMastodon };
 
 `TYPES` comes from `DEFAULT_PREFIX`, so the API validation, `/api/config` and the dashboard's type picker pick the new type up automatically.
 
-**3. Test it** in `test/drivers.test.js`:
+**3. Test it** in `test/drivers.test.js` (and its limits in `test/platforms.test.js`):
 
 ```js
 test('Mastodon driver posts a status', async () => {

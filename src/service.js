@@ -4,6 +4,7 @@ const drivers = require('./drivers');
 const llm = require('./llm');
 const { validateWebhookUrlSync } = require('./net-guard');
 const { redact } = require('./redact');
+const platforms = require('./platforms');
 
 const STATUSES = ['draft', 'scheduled', 'publishing', 'published', 'partial', 'failed'];
 // The lifecycle states an API client may set. `publishing`, `published`, `partial` and `failed`
@@ -46,7 +47,7 @@ class OpenPost {
   get sandbox() { return String(this.env.SANDBOX_MODE || '').toLowerCase() === 'true'; }
 
   // ---------- channels ----------
-  channelView(c) { return { ...c, credentials: drivers.credentialStatus(c, this.env) }; }
+  channelView(c) { return { ...c, credentials: drivers.credentialStatus(c, this.env), capabilities: platforms.capabilities(c.type) }; }
   listChannels() { return this.store.all('channels').sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((c) => this.channelView(c)); }
   getChannel(cid) { const c = this.store.get('channels', cid); if (!c) throw new HttpError(404, 'Channel not found'); return c; }
   /** Every channel check lives here so create and update cannot drift apart (OP-13). */
@@ -130,6 +131,23 @@ class OpenPost {
     this.store.del('posts', pid); return { deleted: pid };
   }
 
+  /**
+   * Per-channel checks for a post without publishing anything (W5).
+   * `POST /api/posts/:id/validate` answers from here; the dashboard can block a bad post
+   * before it is scheduled.
+   */
+  preflightPost(pid) {
+    const post = this.getPost(pid);
+    const channels = [...new Set(post.channelIds)].map((cid) => {
+      const ch = this.store.get('channels', cid);
+      if (!ch) return { channelId: cid, channelType: null, ok: false, errors: ['Channel was deleted'] };
+      const errors = platforms.validateForChannel(ch, post);
+      if (ch.enabled === false) errors.push(`${ch.name} is disabled`);
+      return { channelId: cid, channelType: ch.type, ok: errors.length === 0, errors };
+    });
+    return { postId: post.id, ok: channels.every((c) => c.ok), channels };
+  }
+
   // ---------- publishing lease (durable lock) ----------
   leaseActive(p, at = Date.now()) { return !!(p && p.lease && Date.parse(p.lease.expiresAt) > at); }
   leaseHeldByOther(p) { return this.leaseActive(p) && p.lease.owner !== this.instanceId; }
@@ -200,6 +218,9 @@ class OpenPost {
         const progress = (post.progress && post.progress[cid]) || null;
         let result;
         try {
+          // Per-platform checks first: a post that cannot fit this channel never reaches the network (W5).
+          const problems = platforms.validateForChannel(ch, post);
+          if (problems.length) throw new Error(problems.join(' | '));
           const r = await drivers.publish(ch, post, {
             env: this.env, fetch: this.fetch, sandbox: this.sandbox, progress,
             // Checkpoint each irreversible step (e.g. one tweet of a thread) as soon as it happens.

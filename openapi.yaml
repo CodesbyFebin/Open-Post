@@ -138,6 +138,11 @@ paths:
     post:
       summary: Publish immediately to every target channel that has not succeeded yet
       responses: { '200': { description: Result, content: { application/json: { schema: { type: object, properties: { post: { $ref: '#/components/schemas/Post' }, results: { type: array, items: { $ref: '#/components/schemas/Delivery' } } } } } } } }
+  /api/posts/{id}/validate:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      summary: Per-channel preflight checks (platform limits) without publishing
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { postId: { type: string }, ok: { type: boolean }, channels: { type: array, items: { type: object, properties: { channelId: { type: string }, channelType: { type: string }, ok: { type: boolean }, errors: { type: array, items: { type: string } } } } } } } } } }, '404': { $ref: '#/components/responses/NotFound' } }
   /api/autopilot:
     get: { summary: Get autopilot settings, responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Autopilot' } } } } } }
     put: { summary: Update autopilot settings (partial), requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Autopilot' } } } }, responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/BadRequest' } } }

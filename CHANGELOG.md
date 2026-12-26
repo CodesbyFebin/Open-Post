@@ -37,6 +37,15 @@ All notable changes to this project are documented here. The format is based on 
 - **OP-09** was already covered by the RC1 lease: a post being published cannot be deleted.
 - New `test/hardening.test.js` (15 tests).
 
+### RC2.0 — platform capability model
+- New `src/platforms.js`: one registry per channel type — `textLimit`, `titleLimit`, `thread`, `media[]`, `maxMedia`, `maxMediaBytes`. Drivers, validation, `/api/config` and the dashboard's counters read from it; the hard-coded 280/3000/300 numbers are gone from the drivers.
+- New `validateForChannel(channel, post)`: text length (code points, not UTF-16 units), thread support and per-part length, explicit Reddit title length, media kind/count/size (used once media posts land in RC2.2).
+- `POST /api/posts/:id/validate` returns per-channel findings without publishing; `GET /api/config` now carries `platforms`; `GET /api/channels` adds `capabilities` to each channel.
+- A publish runs the same checks before any network call — a post that cannot fit a channel fails with a named limit and no request is sent.
+- Reddit: an explicit title over the limit is now an error instead of being cut silently; a title derived from the first line is still trimmed.
+- `docs/design/oauth-token-store.md`: design note for the RC2.1 token store (encrypted at rest, key from the environment, lease-protected refresh).
+- New `test/platforms.test.js` (7 tests).
+
 ## [1.1.0] - 2026-10-21
 
 ### Added
