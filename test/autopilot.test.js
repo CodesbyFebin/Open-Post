@@ -51,6 +51,8 @@ test('autopilot generate-now, slot filling, evergreen recycling and scheduler di
   assert.equal(gen.status, 201);
   assert.equal(gen.body.post.source, 'autopilot');
   assert.equal(gen.body.post.meta.topic, 'One-off idea');
+  assert.equal(gen.body.post.status, 'draft', 'manual generation is an approval-only draft (OP-17)');
+  assert.equal(gen.body.post.meta.needsApproval, true);
 
   const fill = await api('POST', '/api/autopilot/fill');
   assert.equal(fill.body.created.length, svc.upcomingSlots(svc.getAutopilot()).length, 'every empty slot filled');
@@ -61,6 +63,7 @@ test('autopilot generate-now, slot filling, evergreen recycling and scheduler di
 
   // make everything due and run the scheduler tick
   const due = await svc.dispatchDue(new Date(Date.now() + 3 * 86400e3));
-  assert.equal(due.length, 1 + fill.body.created.length);
+  assert.equal(due.length, fill.body.created.length, 'the manual draft is not scheduled');
   assert.ok(due.every((d) => d.post.status === 'published'));
+  assert.equal(svc.getPost(gen.body.post.id).status, 'draft', 'the draft waits for approval');
 });

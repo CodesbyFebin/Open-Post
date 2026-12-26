@@ -5,6 +5,7 @@
  * config (subreddit, webhook URL). The driver resolves `${envPrefix}_<KEY>`.
  */
 const crypto = require('crypto');
+const { assertSafeWebhookUrl } = require('../net-guard');
 
 const DEFAULT_PREFIX = { x: 'X', linkedin: 'LINKEDIN', reddit: 'REDDIT', bluesky: 'BLUESKY', webhook: 'WEBHOOK', sandbox: 'SANDBOX' };
 const TYPES = Object.keys(DEFAULT_PREFIX);
@@ -68,7 +69,7 @@ function oauth1Header({ method, url, consumerKey, consumerSecret, token, tokenSe
   return `OAuth ${Object.keys(p).sort().map((k) => `${pct(k)}="${pct(p[k])}"`).join(', ')}`;
 }
 
-async function publishX(channel, post, { fetch, env }) {
+async function publishX(channel, post, { fetch, env, progress, onProgress }) {
   const get = envFor(channel, env);
   const url = 'https://api.twitter.com/2/tweets';
   const auth = () => (get('OAUTH2_USER_TOKEN')
@@ -77,13 +78,21 @@ async function publishX(channel, post, { fetch, env }) {
   const { text, thread } = textFor(post, 'x');
   const parts = Array.isArray(thread) && thread.length ? thread : text.split(/\n-{3,}\n/).map((s) => s.trim()).filter(Boolean);
   for (const p of parts) if ([...p].length > 280) throw new Error(`X post exceeds 280 characters (${[...p].length}). Shorten it or split with a line containing ---`);
-  const ids = [];
-  for (const part of parts) {
-    const body = { text: part };
+  // Resume a half-published thread instead of posting its first tweets again. Progress is only
+  // reused when it was recorded for this exact thread text.
+  const contentHash = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const ids = progress && progress.contentHash === contentHash && Array.isArray(progress.remoteIds) && progress.remoteIds.length <= parts.length
+    ? progress.remoteIds.slice()
+    : [];
+  for (let i = ids.length; i < parts.length; i++) {
+    const body = { text: parts[i] };
     if (ids.length) body.reply = { in_reply_to_tweet_id: ids[ids.length - 1] };
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth() }, body: JSON.stringify(body) });
     const data = await ok(res, 'X API');
-    ids.push(data.data && data.data.id);
+    const tweetId = data && data.data && data.data.id;
+    if (!tweetId) throw new Error('X API returned a success status with no tweet id');
+    ids.push(String(tweetId));
+    if (onProgress) await onProgress({ contentHash, parts: parts.length, remoteIds: ids.slice() });
   }
   return { remoteId: ids[0], remoteIds: ids, url: ids[0] ? `https://x.com/i/status/${ids[0]}` : null };
 }
@@ -105,7 +114,8 @@ async function publishLinkedIn(channel, post, { fetch, env }) {
   });
   const data = await ok(res, 'LinkedIn API');
   const id = data.id || res.headers.get('x-restli-id');
-  return { remoteId: id, url: id ? `https://www.linkedin.com/feed/update/${id}` : null };
+  if (!id) throw new Error('LinkedIn API returned a success status with no post id');
+  return { remoteId: id, url: `https://www.linkedin.com/feed/update/${id}` };
 }
 
 // ---------- Reddit ----------
@@ -138,10 +148,12 @@ async function publishReddit(channel, post, { fetch, env }) {
     body: new URLSearchParams({ api_type: 'json', kind: 'self', sr: sr.replace(/^r\//, ''), title: finalTitle, text }).toString(),
   });
   const data = await ok(res, 'Reddit API');
-  const errs = data.json && data.json.errors;
+  const errs = data && data.json && data.json.errors;
   if (errs && errs.length) throw new Error(`Reddit rejected post: ${JSON.stringify(errs)}`);
-  const d = (data.json && data.json.data) || {};
-  return { remoteId: d.name || d.id, url: d.url || null };
+  const d = (data && data.json && data.json.data) || {};
+  const rid = d.name || d.id;
+  if (!rid) throw new Error('Reddit API returned a success status with no post id');
+  return { remoteId: rid, url: d.url || null };
 }
 
 // ---------- Bluesky (AT Protocol) ----------
@@ -169,6 +181,7 @@ async function publishBluesky(channel, post, { fetch, env }) {
     body: JSON.stringify({ identifier: get('IDENTIFIER'), password: get('APP_PASSWORD') }),
   });
   const session = await ok(sres, 'Bluesky auth');
+  if (!session || !session.accessJwt || !session.did) throw new Error('Bluesky auth returned no session');
   const record = { $type: 'app.bsky.feed.post', text, createdAt: new Date().toISOString() };
   const facets = buildFacets(text);
   if (facets.length) record.facets = facets;
@@ -177,7 +190,8 @@ async function publishBluesky(channel, post, { fetch, env }) {
     body: JSON.stringify({ repo: session.did, collection: 'app.bsky.feed.post', record }),
   });
   const data = await ok(pres, 'Bluesky createRecord');
-  return { remoteId: data.uri, url: data.uri ? `https://bsky.app/profile/${session.handle}/post/${data.uri.split('/').pop()}` : null };
+  if (!data || !data.uri) throw new Error('Bluesky createRecord returned a success status with no record uri');
+  return { remoteId: data.uri, url: `https://bsky.app/profile/${session.handle}/post/${data.uri.split('/').pop()}` };
 }
 
 // ---------- Webhook ----------
@@ -185,6 +199,7 @@ async function publishWebhook(channel, post, { fetch, env }) {
   const get = envFor(channel, env);
   const url = (channel.config && channel.config.url) || get('URL');
   if (!url) throw new Error('Webhook channel needs config.url or WEBHOOK_URL');
+  const target = await assertSafeWebhookUrl(url, { env });
   const body = JSON.stringify({
     event: 'post.publish',
     channel: { id: channel.id, name: channel.name, type: channel.type },
@@ -194,7 +209,9 @@ async function publishWebhook(channel, post, { fetch, env }) {
   const headers = { 'Content-Type': 'application/json', 'User-Agent': 'open-post-webhook/1.0', 'X-Open-Post-Event': 'post.publish' };
   const secret = get('SECRET');
   if (secret) headers['X-Open-Post-Signature'] = `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
-  const res = await fetch(url, { method: 'POST', headers, body });
+  // Redirects are not followed: a 3xx could point at an internal address that passed the guard.
+  const res = await fetch(target, { method: 'POST', headers, body, redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) throw new Error(`Webhook answered with a redirect (HTTP ${res.status}); redirects are not followed`);
   if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
   let remoteId = null;
   try { const j = await res.json(); remoteId = j && (j.id || j.remoteId) ? String(j.id || j.remoteId) : null; } catch (_) { /* non-JSON response is fine */ }
@@ -213,16 +230,31 @@ const DRIVERS = { x: publishX, linkedin: publishLinkedIn, reddit: publishReddit,
  * Publish one post to one channel.
  * opts.sandbox (global SANDBOX_MODE) routes every channel to the sandbox driver.
  */
+/** Every outbound request gets a hard timeout (OP-11). PUBLISH_TIMEOUT_MS=0 turns it off. */
+function withTimeout(fetchImpl, timeoutMs, label) {
+  if (!(timeoutMs > 0)) return fetchImpl;
+  return async (url, init = {}) => {
+    const signal = init.signal || AbortSignal.timeout(timeoutMs);
+    try {
+      return await fetchImpl(url, { ...init, signal });
+    } catch (err) {
+      if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw new Error(`${label} request timed out after ${timeoutMs} ms`, { cause: err });
+      throw err;
+    }
+  };
+}
+
 async function publish(channel, post, opts = {}) {
   const env = opts.env || process.env;
-  const fetchImpl = opts.fetch || globalThis.fetch;
+  const timeoutMs = Number(opts.timeoutMs || env.PUBLISH_TIMEOUT_MS || 15000);
+  const fetchImpl = withTimeout(opts.fetch || globalThis.fetch, timeoutMs, 'Publishing');
   const type = normalizeType(channel.type);
   if (opts.sandbox) return { ...(await publishSandbox({ ...channel, config: { simulate: type } }, post)), forcedBySandboxMode: true };
   const driver = DRIVERS[type];
   if (!driver) throw new Error(`Unsupported channel type: ${channel.type}`);
   const status = credentialStatus(channel, env);
   if (!status.ready) throw new Error(`Channel "${channel.name}" is missing env vars: ${status.missing.join(', ')}`);
-  return driver(channel, post, { fetch: fetchImpl, env });
+  return driver(channel, post, { fetch: fetchImpl, env, progress: opts.progress, onProgress: opts.onProgress });
 }
 
 module.exports = { publish, credentialStatus, normalizeType, oauth1Header, buildFacets, TYPES, DEFAULT_PREFIX };
