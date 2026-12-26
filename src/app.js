@@ -5,7 +5,28 @@ const express = require('express');
 const { HttpError } = require('./service');
 const drivers = require('./drivers');
 const llm = require('./llm');
+const { redact } = require('./redact');
 const pkg = require('../package.json');
+
+/** Small in-memory per-IP request limiter — no extra dependency (OP-12). */
+function rateLimiter({ max, windowMs }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+    let e = hits.get(key);
+    if (!e || e.resetAt <= now) { e = { count: 0, resetAt: now + windowMs }; hits.set(key, e); }
+    e.count += 1;
+    res.set('RateLimit-Limit', String(max));
+    res.set('RateLimit-Remaining', String(Math.max(0, max - e.count)));
+    if (e.count > max) {
+      res.set('Retry-After', String(Math.ceil((e.resetAt - now) / 1000)));
+      return res.status(429).json({ error: 'Too many requests — slow down' });
+    }
+    if (hits.size > 1000) for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+    return next();
+  };
+}
 
 function createApp(svc, { env = process.env } = {}) {
   const app = express();
@@ -21,6 +42,13 @@ function createApp(svc, { env = process.env } = {}) {
   const a = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).then((out) => { if (!res.headersSent) res.json(out); }).catch(next);
 
   app.get('/api/health', (req, res) => res.json({ status: 'ok', app: 'open-post', version: pkg.version, store: svc.store.kind, sandboxMode: svc.sandbox, uptimeSeconds: Math.round(process.uptime()) }));
+
+  // Rate limit every /api route except the health check (RATE_LIMIT_MAX per minute per IP).
+  const rlMax = Number(env.RATE_LIMIT_MAX === undefined ? 300 : env.RATE_LIMIT_MAX);
+  if (!(String(env.RATE_LIMIT_DISABLED || '').toLowerCase() === 'true') && rlMax > 0) {
+    const limiter = rateLimiter({ max: rlMax, windowMs: Number(env.RATE_LIMIT_WINDOW_MS || 60000) });
+    app.use('/api', (req, res, next) => (req.path === '/health' ? next() : limiter(req, res, next)));
+  }
 
   // Required bearer-token auth for everything except /api/health. With no API_TOKEN configured
   // the API fails closed (503) instead of letting anyone publish; ALLOW_ANONYMOUS=true is the
@@ -57,7 +85,8 @@ function createApp(svc, { env = process.env } = {}) {
 
   app.get('/api/autopilot', a(() => svc.getAutopilot()));
   app.put('/api/autopilot', a((req) => svc.updateAutopilot(req.body)));
-  app.post('/api/autopilot/generate-now', a(async (req, res) => { res.status(201); return { post: await svc.generateNow(req.body || {}) }; }));
+  // Manual generation produces an approval-only draft; it is never scheduled straight to a channel (OP-17).
+  app.post('/api/autopilot/generate-now', a(async (req, res) => { res.status(201); return { post: await svc.generateNow({ ...(req.body || {}), draft: true }) }; }));
   app.post('/api/autopilot/fill', a(async () => ({ created: await svc.fillSlots() })));
   app.post('/api/generate', a(async (req) => {
     if (!req.body || !req.body.topic) throw new HttpError(400, 'topic is required');
@@ -71,7 +100,8 @@ function createApp(svc, { env = process.env } = {}) {
   app.use((err, req, res, next) => {
     const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
     if (status >= 500) console.error(err);
-    res.status(status).json({ error: status >= 500 && env.NODE_ENV === 'production' ? 'Internal error' : err.message });
+    const message = redact(err.message, env);
+    res.status(status).json({ error: status >= 500 && env.NODE_ENV === 'production' ? 'Internal error' : message });
   });
   return app;
 }

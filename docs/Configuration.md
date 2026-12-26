@@ -14,6 +14,9 @@ Everything is configured with environment variables, usually through `.env`. See
 | `API_TOKEN` | — | **Required.** `/api/*` (except `/api/health`) needs `Authorization: Bearer <token>`. With no token the API answers `503` and refuses every request. The dashboard asks for it. |
 | `ALLOW_ANONYMOUS` | `false` | `true` runs the API without a token. Only for a trusted, local-only instance. |
 | `CORS_ORIGIN` | — | Allow one browser origin to call the API |
+| `RATE_LIMIT_MAX` | `300` | Requests per IP per window on `/api/*` (the health check is exempt); over the limit returns `429` with `Retry-After` |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Length of the rate-limit window |
+| `RATE_LIMIT_DISABLED` | `false` | `true` turns the rate limiter off |
 | `NODE_ENV` | — | `production` hides internal error messages |
 
 ## Publishing
@@ -26,6 +29,7 @@ Everything is configured with environment variables, usually through `.env`. See
 | `MAX_PUBLISH_ATTEMPTS` | `3` | Attempts before a post becomes `failed` / `partial`. Backoff is 1, 2, 4 … minutes |
 | `PUBLISH_LEASE_MS` | `300000` | How long a publishing lease lasts before another worker may take the post over. A post interrupted by a crash resumes after this time |
 | `INSTANCE_ID` | random | Name this worker in publish leases (useful when running several workers) |
+| `PUBLISH_TIMEOUT_MS` | `15000` | Hard timeout on every outbound publish request (`0` turns it off) |
 | `WEBHOOK_ALLOWED_HOSTS` | — | Comma-separated hostnames that may skip the webhook SSRF guard, e.g. `127.0.0.1` for a local receiver. Webhooks to loopback, private and metadata addresses are refused by default |
 
 ## AI

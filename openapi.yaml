@@ -143,7 +143,7 @@ paths:
     put: { summary: Update autopilot settings (partial), requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Autopilot' } } } }, responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/BadRequest' } } }
   /api/autopilot/generate-now:
     post:
-      summary: Generate one post from the next eligible topic and schedule it
+      summary: Generate one post from the next eligible topic as an approval-only draft (status draft, meta.needsApproval)
       requestBody: { content: { application/json: { schema: { type: object, properties: { topicId: { type: string }, scheduledFor: { type: string, format: date-time } } } } } }
       responses: { '201': { description: Created }, '400': { $ref: '#/components/responses/BadRequest' } }
   /api/autopilot/fill:

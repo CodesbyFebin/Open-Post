@@ -52,7 +52,7 @@ Open **Queue** or **Calendar**. Autopilot posts carry an `autopilot` badge and a
 
 ## 6. Generate from a specific topic
 
-Each topic has a **Generate from this** button, which schedules one post 30 minutes from now. The API equivalent is `POST /api/autopilot/generate-now` with `{"topicId":"topic_…"}`. You can also pass `scheduledFor`.
+Each topic has a **Generate from this** button, which creates a **draft** for 30 minutes from now. Review it in the Queue and set it to `scheduled` when you are happy with it — a draft is never published on its own. The API equivalent is `POST /api/autopilot/generate-now` with `{"topicId":"topic_…"}`. You can also pass `scheduledFor`.
 
 ## Personas
 

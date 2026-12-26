@@ -265,6 +265,8 @@ Configuration lives in environment variables, usually a `.env` file. [`.env.exam
 | `SCHEDULER_INTERVAL_MS` | `30000` | How often due posts are checked |
 | `SCHEDULER_DISABLED` | `false` | Turn the in-process scheduler off (use `cli.js tick`) |
 | `MAX_PUBLISH_ATTEMPTS` | `3` | Retries before `failed` / `partial` |
+| `PUBLISH_TIMEOUT_MS` | `15000` | Hard timeout on every outbound publish request |
+| `RATE_LIMIT_MAX` | `300` | Requests per IP per minute on `/api/*` (health is exempt) |
 | `AI_PROVIDER` / `AI_MODEL` | `heuristic` | Content engine |
 | `CORS_ORIGIN` | — | Allow a separate front-end origin |
 
@@ -284,7 +286,7 @@ The dashboard uses the same API you do. The full spec is in [`openapi.yaml`](ope
 | `GET` `PUT` `DELETE` | `/api/posts/:id` | Manage one post |
 | `POST` | `/api/posts/:id/publish-now` | Publish immediately |
 | `GET` `PUT` | `/api/autopilot` | Read or update autopilot settings |
-| `POST` | `/api/autopilot/generate-now` | Generate and schedule one post |
+| `POST` | `/api/autopilot/generate-now` | Generate one post as an approval-only draft |
 | `POST` | `/api/autopilot/fill` | Fill every empty cadence slot |
 | `POST` | `/api/generate` | Draft content without saving it |
 | `GET` | `/api/analytics` | Counts computed from your database |

@@ -4,6 +4,8 @@
  * Any provider error falls back to the offline heuristic generator, and the
  * result records which engine actually produced it (`generatedBy`, `fallbackReason`).
  */
+const { redact } = require('../redact');
+
 const PERSONAS = {
   thought_leader: { name: 'Thought Leader', instruction: 'Authoritative and forward-looking. Strategic lessons, concise statements, no hype.' },
   indie_hacker: { name: 'Indie Hacker / Builder in Public', instruction: 'Authentic and transparent. Shipping lessons, honest trade-offs, actionable tips.' },
@@ -105,7 +107,7 @@ async function generate({ topic, pillar, persona = 'indie_hacker', provider }, o
     const out = parseJson(await call(prov, buildPrompt({ topic, pillar, persona }), { env, fetch: fetchImpl }));
     return { ...out, generatedBy: prov, persona: (PERSONAS[persona] || PERSONAS.indie_hacker).name };
   } catch (err) {
-    return { ...heuristic({ topic, pillar, persona }), fallbackReason: `${prov}: ${err.message}` };
+    return { ...heuristic({ topic, pillar, persona }), fallbackReason: redact(`${prov}: ${err.message}`, env) };
   }
 }
 

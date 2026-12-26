@@ -16,6 +16,7 @@ AUTH=(-H "Authorization: Bearer $API_TOKEN")
 | --- | --- |
 | 400 | Validation failed, or the JSON is malformed |
 | 401 | Missing or wrong token |
+| 429 | Rate limit hit (`Retry-After` header says when to try again) |
 | 404 | Unknown ID or unknown `/api` route |
 | 409 | The post is being published right now |
 | 503 | `API_TOKEN` is not configured on the server |
@@ -113,9 +114,9 @@ curl -s "${AUTH[@]}" -X DELETE $B/api/channels/ch_123
 | `id` | `post_…` |
 | `content` | Core text (required, non-empty) |
 | `platformOverrides` | `{ x: { content, thread[] }, linkedin: { content }, reddit: { title, content }, bluesky: { content } }` (`twitter` is accepted as an alias for `x`) |
-| `channelIds` | Array of channel IDs (`targetChannelIds` is accepted on create) |
+| `channelIds` | Array of channel IDs (`targetChannelIds` is accepted on create). Duplicates are dropped |
 | `scheduledFor` | ISO date. Defaults to now |
-| `status` | `draft`, `scheduled`, `publishing`, `published`, `partial`, `failed` |
+| `status` | `draft`, `scheduled`, `publishing`, `published`, `partial`, `failed`. A client may only set `draft` or `scheduled`; the rest are set by the server (anything else is a `400`) |
 | `tags`, `evergreen` | |
 | `source` | `manual` or `autopilot` |
 | `attempts`, `deliveries[]`, `lastError` | Publishing state |
@@ -146,7 +147,7 @@ curl -s "${AUTH[@]}" -X POST $B/api/posts -H 'Content-Type: application/json' -d
 }'
 ```
 
-Validation: the content must not be empty, the channels must exist, and the status must be valid. A `scheduled` post needs at least one channel and a valid date.
+Validation: the content must not be empty, the channels must exist, the status must be `draft` or `scheduled`, and `scheduledFor` must parse as a date (a bad date is a `400`, not a server error). A `scheduled` post needs at least one channel.
 
 ### `GET /api/posts/:id`
 
@@ -219,7 +220,7 @@ curl -s "${AUTH[@]}" -X PUT $B/api/autopilot -H 'Content-Type: application/json'
 
 ### `POST /api/autopilot/generate-now` → 201
 
-Body (optional): `{ "topicId": "topic_…", "scheduledFor": "ISO" }`. The default time is 30 minutes from now. Returns 400 if no topic is eligible or there are no target channels.
+Body (optional): `{ "topicId": "topic_…", "scheduledFor": "ISO" }`. The default time is 30 minutes from now. Creates a **draft** (`status: "draft"`, `meta.needsApproval: true`) — it is not scheduled and will not publish until you approve it with `PUT /api/posts/:id {"status":"scheduled"}`. Returns 400 if no topic is eligible or there are no target channels.
 
 ```bash
 curl -s "${AUTH[@]}" -X POST $B/api/autopilot/generate-now -H 'Content-Type: application/json' -d '{}'
