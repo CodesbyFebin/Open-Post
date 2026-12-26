@@ -22,12 +22,18 @@ function createApp(svc, { env = process.env } = {}) {
 
   app.get('/api/health', (req, res) => res.json({ status: 'ok', app: 'open-post', version: pkg.version, store: svc.store.kind, sandboxMode: svc.sandbox, uptimeSeconds: Math.round(process.uptime()) }));
 
-  // Optional bearer-token auth for everything except /api/health
+  // Required bearer-token auth for everything except /api/health. With no API_TOKEN configured
+  // the API fails closed (503) instead of letting anyone publish; ALLOW_ANONYMOUS=true is the
+  // explicit opt-out for a trusted local-only instance.
   app.use('/api', (req, res, next) => {
     const token = env.API_TOKEN;
-    if (!token) return next();
+    if (!token) {
+      if (String(env.ALLOW_ANONYMOUS || '').toLowerCase() === 'true') return next();
+      return res.status(503).json({ error: 'API authentication is not configured. Set API_TOKEN (see docs/Configuration.md), or set ALLOW_ANONYMOUS=true for a trusted local-only instance.' });
+    }
     const got = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
-    const ok = got.length === token.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(token));
+    const a = Buffer.from(got); const b = Buffer.from(token);
+    const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
     return ok ? next() : res.status(401).json({ error: 'Unauthorized: set Authorization: Bearer <API_TOKEN>' });
   });
 

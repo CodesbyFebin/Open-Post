@@ -8,7 +8,7 @@ B=http://localhost:3000
 AUTH=(-H "Authorization: Bearer $API_TOKEN")
 ```
 
-**Auth:** when `API_TOKEN` is set, every `/api/*` route except `/api/health` needs `Authorization: Bearer <token>`. Otherwise it returns `401 {"error":"Unauthorized: …"}`.
+**Auth:** every `/api/*` route except `/api/health` needs `Authorization: Bearer <API_TOKEN>`. A missing or wrong token returns `401 {"error":"Unauthorized: …"}`. If the server has no `API_TOKEN` configured at all it fails closed and returns `503` — set `API_TOKEN`, or `ALLOW_ANONYMOUS=true` for a local-only instance.
 
 **Errors:** every error has the shape `{"error":"message"}`.
 
@@ -18,6 +18,7 @@ AUTH=(-H "Authorization: Bearer $API_TOKEN")
 | 401 | Missing or wrong token |
 | 404 | Unknown ID or unknown `/api` route |
 | 409 | The post is being published right now |
+| 503 | `API_TOKEN` is not configured on the server |
 | 500 | Unexpected error. With `NODE_ENV=production` the message is just `Internal error` |
 
 ---

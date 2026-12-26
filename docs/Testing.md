@@ -13,11 +13,12 @@ CI (`.github/workflows/ci.yml`) runs lint and the tests on Node 20, 22 and 24. I
 | --- | --- |
 | `test/api.test.js` | Full REST flow on both the `auto` (SQLite) and `json` stores. Checks the empty initial state (no seed data), validation, that stored secrets are rejected, webhook delivery to a **real local HTTP server** with HMAC verification, retry and backoff state, filters, analytics, and that the dashboard is served. Also checks `API_TOKEN` auth and that `SANDBOX_MODE` never touches the network |
 | `test/drivers.test.js` | OAuth 1.0a header format and determinism, X threads as a reply chain plus the 280 limit, LinkedIn UGC body, the Reddit token exchange and submit form, Bluesky session/record/facet byte offsets, and that `credentialStatus` never leaks values |
+| `test/reliability.test.js` | RC1 P0 regressions: API fails closed without `API_TOKEN` (503) and the `ALLOW_ANONYMOUS` opt-out, multi-byte token compare, webhook SSRF guard on save and on publish, webhook redirects not followed, publish lease blocks a second worker and fences a stale one, locked posts cannot be edited or deleted, crash recovery from `publishing`, per-channel result persistence, and X thread resume without reposting |
 | `test/autopilot.test.js` | Heuristic determinism and limits; OpenAI, Anthropic, Gemini and Ollama parsing; provider failure falling back with a reason; generate-now, slot filling, no double booking, evergreen recycling and scheduler dispatch |
 
 ## Helpers (`test/helpers.js`)
 
-- `startApp({ env, driver, fetch })` starts the real Express app on a random port with a temporary data directory, and returns `{ api(method, url, body, headers), svc, close }`.
+- `startApp({ env, driver, fetch })` starts the real Express app on a random port with a temporary data directory and the test defaults `API_TOKEN=test-token` + `WEBHOOK_ALLOWED_HOSTS=127.0.0.1`, and returns `{ api(method, url, body, headers), svc, env, close }`. `api()` sends the bearer token unless you pass your own `Authorization` header.
 - `fakeFetch({ 'url-substring': [status, json] | fn })` records every call in `.calls`.
 - `webhookReceiver()` is a real `http` server that records requests.
 

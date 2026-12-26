@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] — RC1: production security & durable publishing
+
+### Security
+- **Breaking:** `API_TOKEN` is now required. With no token configured the API fails closed with `503` instead of accepting anonymous requests. `ALLOW_ANONYMOUS=true` is the explicit opt-out for a trusted local-only instance (OP-01).
+- Webhook targets are checked against loopback, private, link-local/metadata and reserved addresses — on channel save and again at publish time — and webhook redirects are no longer followed. `WEBHOOK_ALLOWED_HOSTS` lists hosts that skip the check (OP-02).
+- The bearer-token comparison uses byte length, so a multi-byte token can no longer throw (OP-20).
+
+### Fixed
+- Publishing locks are durable leases stored on the post (owner, fence, expiry), not an in-process Set. A second worker gets `409`, and a worker that lost its lease is fenced out (OP-03).
+- A post left in `publishing` by a crashed worker is put back in the queue once its lease expires, instead of staying stuck forever (OP-04).
+- Each channel's delivery result is saved as soon as that channel finishes, so a crash mid-publish cannot re-post channels that already succeeded (OP-05).
+- A partially published X thread resumes from the last tweet that succeeded instead of reposting the whole thread. Progress is checkpointed per tweet and bound to the thread text (OP-06).
+- Deleting or editing a post that is being published now returns `409`.
+
+### Added
+- `store.update(collection, id, fn)` — an atomic read-modify-write (SQLite `BEGIN IMMEDIATE` transaction) used for leases.
+- `PUBLISH_LEASE_MS`, `INSTANCE_ID`, `WEBHOOK_ALLOWED_HOSTS`, `ALLOW_ANONYMOUS` environment variables.
+- `test/reliability.test.js` with a regression test for each finding above.
+
 ## [1.1.0] - 2026-10-21
 
 ### Added

@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Open Post API
   version: 1.1.0
-  description: "REST API of a self-hosted Open Post server. If API_TOKEN is set, every endpoint except /api/health requires the header Authorization: Bearer <API_TOKEN>."
+  description: "REST API of a self-hosted Open Post server. Every endpoint except /api/health requires the header Authorization: Bearer <API_TOKEN>; with no API_TOKEN configured the API answers 503 (ALLOW_ANONYMOUS=true opts out)."
   license: { name: MIT, identifier: MIT }
 servers:
   - url: http://localhost:3000

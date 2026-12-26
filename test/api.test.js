@@ -69,9 +69,10 @@ for (const driver of ['auto', 'json']) {
 test('API_TOKEN protects the API', async (t) => {
   const ctx = await startApp({ env: { API_TOKEN: 'tok' } });
   t.after(() => ctx.close());
-  assert.equal((await ctx.api('GET', '/api/health')).status, 200);
-  assert.equal((await ctx.api('GET', '/api/posts')).status, 401);
-  assert.equal((await ctx.api('GET', '/api/posts', null, { Authorization: 'Bearer tok' })).status, 200);
+  assert.equal((await ctx.api('GET', '/api/health', null, { Authorization: '' })).status, 200, 'health stays public');
+  assert.equal((await ctx.api('GET', '/api/posts', null, { Authorization: '' })).status, 401, 'no token');
+  assert.equal((await ctx.api('GET', '/api/posts', null, { Authorization: 'Bearer wrong' })).status, 401, 'wrong token');
+  assert.equal((await ctx.api('GET', '/api/posts', null, { Authorization: 'Bearer tok' })).status, 200, 'right token');
 });
 
 test('SANDBOX_MODE never calls the network and says so', async (t) => {

@@ -11,7 +11,8 @@ Everything is configured with environment variables, usually through `.env`. See
 | `DATA_DIR` | `./data` | Where `open-post.db` / `open-post.json` live |
 | `STORE_DRIVER` | `auto` | `auto`, `sqlite` or `json` |
 | `TZ` | system | Time zone used for cadence slots, e.g. `Asia/Kolkata` |
-| `API_TOKEN` | — | If set, `/api/*` (except `/api/health`) requires `Authorization: Bearer <token>`. The dashboard asks for it. |
+| `API_TOKEN` | — | **Required.** `/api/*` (except `/api/health`) needs `Authorization: Bearer <token>`. With no token the API answers `503` and refuses every request. The dashboard asks for it. |
+| `ALLOW_ANONYMOUS` | `false` | `true` runs the API without a token. Only for a trusted, local-only instance. |
 | `CORS_ORIGIN` | — | Allow one browser origin to call the API |
 | `NODE_ENV` | — | `production` hides internal error messages |
 
@@ -23,6 +24,9 @@ Everything is configured with environment variables, usually through `.env`. See
 | `SCHEDULER_INTERVAL_MS` | `30000` | How often due posts are checked |
 | `SCHEDULER_DISABLED` | `false` | Turn off the in-process scheduler (use `cli.js tick` instead) |
 | `MAX_PUBLISH_ATTEMPTS` | `3` | Attempts before a post becomes `failed` / `partial`. Backoff is 1, 2, 4 … minutes |
+| `PUBLISH_LEASE_MS` | `300000` | How long a publishing lease lasts before another worker may take the post over. A post interrupted by a crash resumes after this time |
+| `INSTANCE_ID` | random | Name this worker in publish leases (useful when running several workers) |
+| `WEBHOOK_ALLOWED_HOSTS` | — | Comma-separated hostnames that may skip the webhook SSRF guard, e.g. `127.0.0.1` for a local receiver. Webhooks to loopback, private and metadata addresses are refused by default |
 
 ## AI
 

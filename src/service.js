@@ -2,12 +2,18 @@
 const crypto = require('crypto');
 const drivers = require('./drivers');
 const llm = require('./llm');
+const { validateWebhookUrlSync } = require('./net-guard');
 
 const STATUSES = ['draft', 'scheduled', 'publishing', 'published', 'partial', 'failed'];
 const now = () => new Date().toISOString();
 const id = (p) => `${p}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+
+/** Webhook URLs are validated on save as well as on publish (see src/net-guard.js). */
+function assertWebhookUrl(url, env) {
+  try { validateWebhookUrlSync(url, env); } catch (err) { throw new HttpError(400, err.message); }
+}
 
 const DEFAULT_AUTOPILOT = {
   id: 'autopilot', enabled: false, persona: 'indie_hacker', provider: null,
@@ -19,6 +25,9 @@ class OpenPost {
     this.store = store; this.env = env; this.fetch = fetch; this.log = log;
     this.maxAttempts = Number(maxAttempts || env.MAX_PUBLISH_ATTEMPTS || 3);
     this.inFlight = new Set();
+    // Publishing locks are leases stored on the post itself, so they survive a restart.
+    this.instanceId = env.INSTANCE_ID || `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    this.leaseMs = Number(env.PUBLISH_LEASE_MS || 5 * 60000);
   }
 
   get sandbox() { return String(this.env.SANDBOX_MODE || '').toLowerCase() === 'true'; }
@@ -34,12 +43,14 @@ class OpenPost {
     if (b.credentials) throw new HttpError(400, 'Secrets are never stored. Set env vars and use envPrefix instead.');
     if (b.envPrefix && !/^[A-Z][A-Z0-9_]*$/.test(b.envPrefix)) throw new HttpError(400, 'envPrefix must match ^[A-Z][A-Z0-9_]*$');
     const c = { id: id('ch'), type, name: b.name.trim(), handle: b.handle || '', envPrefix: b.envPrefix || drivers.DEFAULT_PREFIX[type], config: b.config || {}, enabled: b.enabled !== false, createdAt: now(), updatedAt: now() };
+    if (type === 'webhook' && c.config.url) assertWebhookUrl(c.config.url, this.env);
     this.store.put('channels', c); return this.channelView(c);
   }
   updateChannel(cid, b = {}) {
     const c = this.getChannel(cid);
     if (b.credentials) throw new HttpError(400, 'Secrets are never stored. Use env vars.');
     for (const k of ['name', 'handle', 'envPrefix', 'config', 'enabled']) if (k in b) c[k] = b[k];
+    if (drivers.normalizeType(c.type) === 'webhook' && c.config && c.config.url) assertWebhookUrl(c.config.url, this.env);
     c.updatedAt = now(); this.store.put('channels', c); return this.channelView(c);
   }
   deleteChannel(cid) { if (!this.store.del('channels', cid)) throw new HttpError(404, 'Channel not found'); return { deleted: cid }; }
@@ -73,23 +84,63 @@ class OpenPost {
   }
   updatePost(pid, b = {}) {
     const p = this.getPost(pid);
-    if (this.inFlight.has(pid)) throw new HttpError(409, 'Post is currently publishing');
+    if (this.inFlight.has(pid) || this.leaseActive(p)) throw new HttpError(409, 'Post is currently publishing');
     for (const k of ['content', 'platformOverrides', 'channelIds', 'status', 'tags', 'evergreen']) if (k in b) p[k] = b[k];
     if ('scheduledFor' in b) p.scheduledFor = new Date(b.scheduledFor).toISOString();
     if (b.status === 'scheduled') { p.attempts = 0; p.lastError = null; }
     p.updatedAt = now(); this.validatePost(p); this.store.put('posts', p); return p;
   }
-  deletePost(pid) { if (!this.store.del('posts', pid)) throw new HttpError(404, 'Post not found'); return { deleted: pid }; }
+  deletePost(pid) {
+    const p = this.getPost(pid);
+    if (this.inFlight.has(pid) || this.leaseActive(p)) throw new HttpError(409, 'Post is currently publishing');
+    this.store.del('posts', pid); return { deleted: pid };
+  }
+
+  // ---------- publishing lease (durable lock) ----------
+  leaseActive(p, at = Date.now()) { return !!(p && p.lease && Date.parse(p.lease.expiresAt) > at); }
+  leaseHeldByOther(p) { return this.leaseActive(p) && p.lease.owner !== this.instanceId; }
+
+  /**
+   * Claim the publish lease atomically. A lease left behind by a dead worker expires after
+   * PUBLISH_LEASE_MS; taking it over bumps the fence so the old worker's writes are rejected.
+   */
+  claimLease(pid) {
+    const nowMs = Date.now();
+    const owner = this.instanceId;
+    const claimed = this.store.update('posts', pid, (p) => {
+      if (!p) return null;
+      if (p.lease && Date.parse(p.lease.expiresAt) > nowMs && p.lease.owner !== owner) return null;
+      p.lease = { owner, fence: ((p.lease && p.lease.fence) || 0) + 1, expiresAt: new Date(nowMs + this.leaseMs).toISOString() };
+      return p;
+    });
+    if (claimed) return claimed;
+    if (!this.store.get('posts', pid)) throw new HttpError(404, 'Post not found');
+    throw new HttpError(409, 'Post is currently publishing');
+  }
+
+  /** Write to the post only while this worker still holds the lease with `fence`; renews the lease. */
+  commitLease(pid, fence, mutate) {
+    return this.store.update('posts', pid, (p) => {
+      if (!p || !p.lease || p.lease.fence !== fence || p.lease.owner !== this.instanceId) return null;
+      mutate(p);
+      if (p.lease) p.lease.expiresAt = new Date(Date.now() + this.leaseMs).toISOString(); // a mutate may release the lease
+      p.updatedAt = now();
+      return p;
+    });
+  }
 
   /** Dispatch a post to every target channel that has not already succeeded. */
   async publishPost(pid) {
     if (this.inFlight.has(pid)) throw new HttpError(409, 'Post is already publishing');
     this.inFlight.add(pid);
     try {
-      const post = this.getPost(pid);
-      if (!post.channelIds.length) throw new HttpError(400, 'Post has no channels');
+      const existing = this.getPost(pid);
+      if (!existing.channelIds.length) throw new HttpError(400, 'Post has no channels');
+      const claimed = this.claimLease(pid);
+      const fence = claimed.lease.fence;
+      let post = this.commitLease(pid, fence, (p) => { p.status = 'publishing'; p.attempts += 1; });
+      if (!post) throw new HttpError(409, 'Publish lease was lost');
       const done = new Set(post.deliveries.filter((d) => d.ok).map((d) => d.channelId));
-      post.status = 'publishing'; post.attempts += 1; this.store.put('posts', post);
       const results = [];
       for (const cid of post.channelIds) {
         if (done.has(cid)) continue;
@@ -97,30 +148,79 @@ class OpenPost {
         const at = now();
         if (!ch) { results.push({ channelId: cid, ok: false, error: 'Channel was deleted', at }); continue; }
         if (ch.enabled === false) { results.push({ channelId: cid, ok: false, error: 'Channel is disabled', at }); continue; }
+        const progress = (post.progress && post.progress[cid]) || null;
+        let result;
         try {
-          const r = await drivers.publish(ch, post, { env: this.env, fetch: this.fetch, sandbox: this.sandbox });
-          results.push({ channelId: cid, channelType: ch.type, ok: true, sandbox: !!r.sandbox, remoteId: r.remoteId || null, url: r.url || null, at });
+          const r = await drivers.publish(ch, post, {
+            env: this.env, fetch: this.fetch, sandbox: this.sandbox, progress,
+            // Checkpoint each irreversible step (e.g. one tweet of a thread) as soon as it happens.
+            onProgress: async (partial) => {
+              const saved = this.commitLease(pid, fence, (p) => { p.progress = { ...(p.progress || {}), [cid]: partial }; });
+              if (!saved) throw new HttpError(409, 'Publish lease was lost');
+              post = saved;
+            },
+          });
+          result = { channelId: cid, channelType: ch.type, ok: true, sandbox: !!r.sandbox, remoteId: r.remoteId || null, remoteIds: r.remoteIds || null, url: r.url || null, at };
         } catch (err) {
-          results.push({ channelId: cid, channelType: ch.type, ok: false, error: err.message, at });
+          result = { channelId: cid, channelType: ch.type, ok: false, error: err.message, at };
         }
+        results.push(result);
+        // Persist the outcome of this channel straight away, so a crash before the next channel
+        // cannot cause an already-published target to be published again.
+        const saved = this.commitLease(pid, fence, (p) => {
+          p.deliveries.push(result);
+          if (result.ok && p.progress) delete p.progress[cid]; // keep the checkpoint after a failure so the retry resumes
+        });
+        if (!saved) throw new HttpError(409, 'Publish lease was lost');
+        post = saved;
       }
-      post.deliveries = post.deliveries.concat(results);
-      const okSet = new Set(post.deliveries.filter((d) => d.ok).map((d) => d.channelId));
-      const allOk = post.channelIds.every((c) => okSet.has(c));
-      const failures = results.filter((r) => !r.ok);
-      post.lastError = failures.length ? failures.map((f) => `${f.channelId}: ${f.error}`).join(' | ') : null;
-      if (allOk) { post.status = 'published'; post.publishedAt = now(); }
-      else if (post.attempts < this.maxAttempts) {
-        post.status = 'scheduled';
-        post.scheduledFor = new Date(Date.now() + 60000 * 2 ** (post.attempts - 1)).toISOString(); // 1m, 2m, 4m...
-      } else post.status = okSet.size ? 'partial' : 'failed';
-      post.updatedAt = now(); this.store.put('posts', post);
-      return { post, results };
+      const finalized = this.commitLease(pid, fence, (p) => {
+        const okSet = new Set(p.deliveries.filter((d) => d.ok).map((d) => d.channelId));
+        const allOk = p.channelIds.every((c) => okSet.has(c));
+        const failures = results.filter((r) => !r.ok);
+        p.lastError = failures.length ? failures.map((f) => `${f.channelId}: ${f.error}`).join(' | ') : null;
+        if (allOk) { p.status = 'published'; p.publishedAt = now(); }
+        else if (p.attempts < this.maxAttempts) {
+          p.status = 'scheduled';
+          p.scheduledFor = new Date(Date.now() + 60000 * 2 ** (p.attempts - 1)).toISOString(); // 1m, 2m, 4m...
+        } else p.status = okSet.size ? 'partial' : 'failed';
+        p.lease = null;
+      });
+      if (!finalized) throw new HttpError(409, 'Publish lease was lost before results were saved');
+      return { post: finalized, results };
     } finally { this.inFlight.delete(pid); }
   }
 
+  /**
+   * Put posts left in `publishing` by a crashed worker back in the queue. A post whose lease is
+   * still live (another worker is on it) is left alone until the lease expires.
+   */
+  recoverStale(at = new Date()) {
+    const nowMs = at.getTime();
+    const recovered = [];
+    for (const p of this.store.all('posts')) {
+      if (p.status !== 'publishing') continue;
+      if (p.lease && Date.parse(p.lease.expiresAt) > nowMs && p.lease.owner !== this.instanceId) continue;
+      const out = this.store.update('posts', p.id, (doc) => {
+        if (!doc || doc.status !== 'publishing') return null;
+        if (doc.lease && Date.parse(doc.lease.expiresAt) > nowMs && doc.lease.owner !== this.instanceId) return null;
+        const okSet = new Set(doc.deliveries.filter((d) => d.ok).map((d) => d.channelId));
+        const allOk = doc.channelIds.every((c) => okSet.has(c));
+        doc.lease = null;
+        if (allOk) { doc.status = 'published'; doc.publishedAt = now(); }
+        else if (doc.attempts < this.maxAttempts) { doc.status = 'scheduled'; doc.scheduledFor = new Date(nowMs).toISOString(); }
+        else doc.status = okSet.size ? 'partial' : 'failed';
+        doc.updatedAt = now();
+        return doc;
+      });
+      if (out) recovered.push(out.id);
+    }
+    return recovered;
+  }
+
   async dispatchDue(at = new Date()) {
-    const due = this.store.all('posts').filter((p) => p.status === 'scheduled' && new Date(p.scheduledFor) <= at && !this.inFlight.has(p.id));
+    this.recoverStale(at);
+    const due = this.store.all('posts').filter((p) => p.status === 'scheduled' && new Date(p.scheduledFor) <= at && !this.inFlight.has(p.id) && !this.leaseHeldByOther(p));
     const out = [];
     for (const p of due) {
       try { out.push(await this.publishPost(p.id)); } catch (err) { this.log.error(`[scheduler] ${p.id}: ${err.message}`); }

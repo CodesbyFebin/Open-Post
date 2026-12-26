@@ -260,7 +260,7 @@ Configuration lives in environment variables, usually a `.env` file. [`.env.exam
 | `DATA_DIR` | `./data` | Where the database file lives |
 | `STORE_DRIVER` | `auto` | `auto`, `sqlite` or `json` |
 | `TZ` | system | Time zone for cadence slots |
-| `API_TOKEN` | — | Require `Authorization: Bearer …` on the API |
+| `API_TOKEN` | — | **Required** bearer token for the API; without it the API answers `503` (`ALLOW_ANONYMOUS=true` opts out for local use) |
 | `SANDBOX_MODE` | `false` | Send every channel to the sandbox |
 | `SCHEDULER_INTERVAL_MS` | `30000` | How often due posts are checked |
 | `SCHEDULER_DISABLED` | `false` | Turn the in-process scheduler off (use `cli.js tick`) |
@@ -344,7 +344,7 @@ curl -X POST http://localhost:3000/api/posts -H 'Content-Type: application/json'
 ## 🔒 Security
 
 - Secrets come **only** from environment variables. The API rejects `credentials` in channel payloads and never returns secret values.
-- Setting `API_TOKEN` protects the API and dashboard with a constant-time token check.
+- The API needs `API_TOKEN` (`Authorization: Bearer …`, constant-time check) and fails closed with `503` when it is not set. Webhooks to loopback, private and metadata addresses are refused, and redirects are not followed (`WEBHOOK_ALLOWED_HOSTS` overrides for a local receiver).
 - Webhooks are HMAC-signed when `WEBHOOK_SECRET` is set.
 - Open Post is single-tenant. Anyone with API access can post to every connected channel, so keep it private or token-protected.
 - Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).

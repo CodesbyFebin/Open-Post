@@ -5,6 +5,7 @@
  * config (subreddit, webhook URL). The driver resolves `${envPrefix}_<KEY>`.
  */
 const crypto = require('crypto');
+const { assertSafeWebhookUrl } = require('../net-guard');
 
 const DEFAULT_PREFIX = { x: 'X', linkedin: 'LINKEDIN', reddit: 'REDDIT', bluesky: 'BLUESKY', webhook: 'WEBHOOK', sandbox: 'SANDBOX' };
 const TYPES = Object.keys(DEFAULT_PREFIX);
@@ -68,7 +69,7 @@ function oauth1Header({ method, url, consumerKey, consumerSecret, token, tokenSe
   return `OAuth ${Object.keys(p).sort().map((k) => `${pct(k)}="${pct(p[k])}"`).join(', ')}`;
 }
 
-async function publishX(channel, post, { fetch, env }) {
+async function publishX(channel, post, { fetch, env, progress, onProgress }) {
   const get = envFor(channel, env);
   const url = 'https://api.twitter.com/2/tweets';
   const auth = () => (get('OAUTH2_USER_TOKEN')
@@ -77,13 +78,19 @@ async function publishX(channel, post, { fetch, env }) {
   const { text, thread } = textFor(post, 'x');
   const parts = Array.isArray(thread) && thread.length ? thread : text.split(/\n-{3,}\n/).map((s) => s.trim()).filter(Boolean);
   for (const p of parts) if ([...p].length > 280) throw new Error(`X post exceeds 280 characters (${[...p].length}). Shorten it or split with a line containing ---`);
-  const ids = [];
-  for (const part of parts) {
-    const body = { text: part };
+  // Resume a half-published thread instead of posting its first tweets again. Progress is only
+  // reused when it was recorded for this exact thread text.
+  const contentHash = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const ids = progress && progress.contentHash === contentHash && Array.isArray(progress.remoteIds) && progress.remoteIds.length <= parts.length
+    ? progress.remoteIds.slice()
+    : [];
+  for (let i = ids.length; i < parts.length; i++) {
+    const body = { text: parts[i] };
     if (ids.length) body.reply = { in_reply_to_tweet_id: ids[ids.length - 1] };
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth() }, body: JSON.stringify(body) });
     const data = await ok(res, 'X API');
     ids.push(data.data && data.data.id);
+    if (onProgress) await onProgress({ contentHash, parts: parts.length, remoteIds: ids.slice() });
   }
   return { remoteId: ids[0], remoteIds: ids, url: ids[0] ? `https://x.com/i/status/${ids[0]}` : null };
 }
@@ -185,6 +192,7 @@ async function publishWebhook(channel, post, { fetch, env }) {
   const get = envFor(channel, env);
   const url = (channel.config && channel.config.url) || get('URL');
   if (!url) throw new Error('Webhook channel needs config.url or WEBHOOK_URL');
+  const target = await assertSafeWebhookUrl(url, { env });
   const body = JSON.stringify({
     event: 'post.publish',
     channel: { id: channel.id, name: channel.name, type: channel.type },
@@ -194,7 +202,9 @@ async function publishWebhook(channel, post, { fetch, env }) {
   const headers = { 'Content-Type': 'application/json', 'User-Agent': 'open-post-webhook/1.0', 'X-Open-Post-Event': 'post.publish' };
   const secret = get('SECRET');
   if (secret) headers['X-Open-Post-Signature'] = `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
-  const res = await fetch(url, { method: 'POST', headers, body });
+  // Redirects are not followed: a 3xx could point at an internal address that passed the guard.
+  const res = await fetch(target, { method: 'POST', headers, body, redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) throw new Error(`Webhook answered with a redirect (HTTP ${res.status}); redirects are not followed`);
   if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
   let remoteId = null;
   try { const j = await res.json(); remoteId = j && (j.id || j.remoteId) ? String(j.id || j.remoteId) : null; } catch (_) { /* non-JSON response is fine */ }
@@ -222,7 +232,7 @@ async function publish(channel, post, opts = {}) {
   if (!driver) throw new Error(`Unsupported channel type: ${channel.type}`);
   const status = credentialStatus(channel, env);
   if (!status.ready) throw new Error(`Channel "${channel.name}" is missing env vars: ${status.missing.join(', ')}`);
-  return driver(channel, post, { fetch: fetchImpl, env });
+  return driver(channel, post, { fetch: fetchImpl, env, progress: opts.progress, onProgress: opts.onProgress });
 }
 
 module.exports = { publish, credentialStatus, normalizeType, oauth1Header, buildFacets, TYPES, DEFAULT_PREFIX };
