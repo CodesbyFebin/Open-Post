@@ -143,6 +143,15 @@ paths:
     post:
       summary: Per-channel preflight checks (platform limits) without publishing
       responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { postId: { type: string }, ok: { type: boolean }, channels: { type: array, items: { type: object, properties: { channelId: { type: string }, channelType: { type: string }, ok: { type: boolean }, errors: { type: array, items: { type: string } } } } } } } } } }, '404': { $ref: '#/components/responses/NotFound' } }
+  /api/receipts:
+    get: { summary: List signed delivery receipts (filter with postId, channelId), responses: { '200': { description: OK } } }
+  /api/receipts/key:
+    get: { summary: The public Ed25519 signing key and its keyId, responses: { '200': { description: OK } } }
+  /api/receipts/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { summary: One receipt (the JSON file you verify), responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/receipts/verify:
+    post: { summary: Verify a receipt JSON (signature + key fingerprint), responses: { '200': { description: '{valid, reason}' } } }
   /api/media:
     get: { summary: List media assets, responses: { '200': { description: OK } } }
     post: { summary: Upload a media asset (raw body, Content-Type image/* or video/*), responses: { '201': { description: Created }, '400': { $ref: '#/components/responses/BadRequest' } } }

@@ -130,6 +130,12 @@ function createApp(svc, { env = process.env } = {}) {
   }));
   app.delete('/api/media/:id', a((req) => svc.deleteMedia(req.params.id)));
 
+  // Proof Ledger (RC4): signed receipts for real deliveries, and offline verification
+  app.get('/api/receipts', a((req) => svc.listReceipts({ postId: req.query.postId, channelId: req.query.channelId })));
+  app.get('/api/receipts/key', a(() => svc.receiptKeyInfo()));
+  app.get('/api/receipts/:id', a((req) => svc.getReceipt(req.params.id)));
+  app.post('/api/receipts/verify', a((req) => svc.verifyReceipt(req.body)));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
 

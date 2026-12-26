@@ -24,6 +24,7 @@
 ### 🖥 Using Open Post
 - [Dashboard guide](Dashboard-Guide)
 - [API reference](API-Reference)
+- [Proof Ledger](Proof-Ledger)
 
 ### 🛠 Operations
 - [Deployment](Deployment)

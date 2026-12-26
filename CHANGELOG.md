@@ -64,6 +64,13 @@ All notable changes to this project are documented here. The format is based on 
 - The registry now says which media kinds each driver actually uploads (`mediaUploadKinds`); video on X and LinkedIn is refused by validation with a clear message.
 - New tests in `test/rc2.test.js` (3).
 
+### RC4 — Proof Ledger (signed delivery receipts)
+- `src/receipts.js`: Ed25519 signing key (from `RECEIPT_SIGNING_KEY`, or generated once in `DATA_DIR/keys`), canonical JSON, `verifyReceipt()` that checks the embedded key's fingerprint and the signature.
+- Every successful delivery writes a receipt: post, channel, remote id, URL, `contentSha256`, `mediaSha256`, approval revision, delivery time, signer and signature; the delivery record carries `receiptId`.
+- `GET /api/receipts`, `GET /api/receipts/:id`, `POST /api/receipts/verify`, `GET /api/receipts/key`.
+- `node cli.js verify <receipt.json>` verifies a receipt offline (no store, no server).
+- Docs: `docs/Proof-Ledger.md`. Tests: `test/receipts.test.js` (5).
+
 ### RC2.4 — reconciliation
 - A request that times out after sending is recorded with `unknown: true`; before the retry the driver's `reconcile()` (Mastodon) checks whether the post already exists, and the result is used instead of posting again.
 - New `test/rc2.test.js` (12 tests).

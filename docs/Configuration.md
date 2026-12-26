@@ -36,6 +36,7 @@ Each channel reads `<PREFIX>_<KEY>` from the environment (see [Channels](Channel
 | `PUBLIC_URL` | — | Public base URL of this server (e.g. `https://post.example.com`). Needed for OAuth callbacks and for platforms that fetch media by URL |
 | `MEDIA_MAX_BYTES` | `26214400` | Largest media upload (25 MB) |
 | `TOKEN_ENCRYPTION_KEY` | — | 32 bytes (64 hex or base64). Encrypts OAuth tokens at rest; required only for OAuth channels |
+| `RECEIPT_SIGNING_KEY` | — | Ed25519 private key for Proof Ledger receipts (PKCS#8 PEM or base64 DER). Unset: a key is generated once in `DATA_DIR/keys` |
 | `PUBLISH_TIMEOUT_MS` | `15000` | Hard timeout on every outbound publish request (`0` turns it off) |
 | `WEBHOOK_ALLOWED_HOSTS` | — | Comma-separated hostnames that may skip the webhook SSRF guard, e.g. `127.0.0.1` for a local receiver. Webhooks to loopback, private and metadata addresses are refused by default |
 

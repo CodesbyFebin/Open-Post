@@ -8,6 +8,7 @@ const platforms = require('./platforms');
 const oauth = require('./oauth');
 const tokens = require('./tokens');
 const { MediaVault } = require('./media');
+const receipts = require('./receipts');
 const path = require('path');
 
 const STATUSES = ['draft', 'scheduled', 'publishing', 'published', 'partial', 'failed'];
@@ -46,11 +47,48 @@ class OpenPost {
     this.instanceId = env.INSTANCE_ID || `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
     this.leaseMs = Number(env.PUBLISH_LEASE_MS || 5 * 60000);
     this._filling = false; // in-process guard so two fillSlots() calls cannot interleave (OP-07)
+    this._signer = null;   // loaded on first receipt (Proof Ledger, RC4)
     this.vault = new MediaVault({
       store, dir: path.join(store.dir || path.join(process.cwd(), 'data'), 'media'),
       maxBytes: Number(env.MEDIA_MAX_BYTES || 25 * 1024 * 1024), publicUrl: env.PUBLIC_URL || '',
     });
   }
+
+  // ---------- Proof Ledger (RC4) ----------
+  receiptKey() {
+    if (!this._signer) this._signer = receipts.loadOrCreateKey({ env: this.env, dir: path.join(this.store.dir || path.join(process.cwd(), 'data'), 'keys') });
+    return this._signer;
+  }
+  /** Public half of the signing key, for anyone verifying receipts offline. */
+  receiptKeyInfo() { const k = this.receiptKey(); return { alg: 'ed25519', keyId: k.keyId, publicKey: k.publicKey, publicKeyPem: k.publicKeyPem }; }
+  /** Sign one delivery: what was sent, where it landed, and the hash of the exact text and media. */
+  issueReceipt(post, channel, delivery) {
+    const signer = this.receiptKey();
+    const text = platforms.textFor(post, channel.type).text;
+    const contentSha256 = crypto.createHash('sha256').update(text).digest('hex');
+    const mediaSha256 = this.resolveMedia(post).map((m) => m.sha256);
+    const core = {
+      version: 1,
+      postId: post.id, channelId: channel.id, channelType: channel.type,
+      remoteId: delivery.remoteId || null, url: delivery.url || null,
+      contentSha256, mediaSha256,
+      approval: { contentRevision: post.updatedAt || null, contentSha256, approvedAt: post.approvedAt || null },
+      deliveredAt: delivery.at, sandbox: !!delivery.sandbox, reconciled: !!delivery.reconciled,
+      signer: { alg: 'ed25519', keyId: signer.keyId, publicKey: signer.publicKey },
+    };
+    const id = `rcpt_${crypto.createHash('sha256').update(receipts.canonical(core)).digest('hex').slice(0, 16)}`;
+    const payload = { id, ...core };
+    const receipt = { ...payload, signature: { alg: 'ed25519', keyId: signer.keyId, value: receipts.sign(payload, signer.privateKey), signedAt: now() } };
+    this.store.put('receipts', receipt);
+    return receipt;
+  }
+  listReceipts({ postId, channelId } = {}) {
+    return this.store.all('receipts')
+      .filter((r) => (!postId || r.postId === postId) && (!channelId || r.channelId === channelId))
+      .sort((a, b) => (a.deliveredAt || '').localeCompare(b.deliveredAt || ''));
+  }
+  getReceipt(rid) { const r = this.store.get('receipts', rid); if (!r) throw new HttpError(404, 'Receipt not found'); return r; }
+  verifyReceipt(receipt) { return receipts.verifyReceipt(receipt); }
 
   // ---------- media (RC2.2) ----------
   /** Resolve the asset ids on a post into what validation and the drivers need. */
@@ -326,6 +364,7 @@ class OpenPost {
           const found = last && last.unknown ? await drivers.reconcile(ch, sendPost, { env: this.env, fetch: this.fetch, accessToken }) : null;
           if (found) {
             result = { channelId: cid, channelType: ch.type, ok: true, sandbox: false, remoteId: found.remoteId || null, remoteIds: null, url: found.url || null, reconciled: true, at };
+            result.receiptId = this.issueReceipt(post, ch, result).id;
             results.push(result);
             const saved = this.commitLease(pid, fence, (p) => { p.deliveries.push(result); if (p.progress) delete p.progress[cid]; });
             if (!saved) throw new HttpError(409, 'Publish lease was lost');
@@ -345,6 +384,9 @@ class OpenPost {
         } catch (err) {
           result = { channelId: cid, channelType: ch.type, ok: false, error: redact(err.message, this.env), at };
           if (/timed out after/.test(err.message)) result.unknown = true; // the request may have reached the platform
+        }
+        if (result.ok) {
+          try { result.receiptId = this.issueReceipt(post, ch, result).id; } catch (err) { this.log.error(`[receipts] ${post.id}: ${err.message}`); }
         }
         results.push(result);
         // Persist the outcome of this channel straight away, so a crash before the next channel
