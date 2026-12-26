@@ -7,9 +7,12 @@ async function publishFoo(channel, post, { fetch, env }) → { remoteId, url, ..
 ```
 
 - `channel`: `{ id, type, name, handle, envPrefix, config, enabled }`
-- `post`: `{ id, content, platformOverrides, tags, scheduledFor, ... }`
+- `post`: `{ id, content, platformOverrides, tags, scheduledFor, media: [...] }` — media items carry `{ id, kind, bytes, sha256, path, url, contentType }`
 - `fetch`: always use the injected one, so tests can fake it
 - `env`: read secrets through `envFor(channel, env)`
+- `accessToken`: the OAuth access token for the channel when it is connected that way (`undefined` otherwise) — `const token = accessToken || get('ACCESS_TOKEN')`
+- `progress` / `onProgress`: checkpoint a multi-step publish (a thread) so a retry resumes instead of reposting
+- an optional `reconcile(channel, post, opts)` in `RECONCILERS`: called before a retry when the previous attempt timed out (`unknown: true`); return `{ remoteId, url }` when the post is already there, `null` when it is safe to send again
 
 ## Step by step (example: Mastodon)
 

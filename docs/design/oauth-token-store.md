@@ -1,6 +1,6 @@
 # Design note — OAuth token store (RC2.1)
 
-**Status:** proposed · not implemented · blocks workstream W2 of the RC2 plan.
+**Status:** implemented in RC2.1 — `src/tokens.js` (AES-256-GCM store), `src/oauth.js` (providers, PKCE, exchange, refresh), `GET /api/oauth/:type/start` and `/callback` in `src/app.js`, `accessTokenFor()` in `src/service.js`. Tests: `test/rc2.test.js`.
 
 ## The problem
 

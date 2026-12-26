@@ -131,12 +131,16 @@ function openJson(file) {
 function openStore({ dataDir, driver = process.env.STORE_DRIVER || 'auto' } = {}) {
   const dir = dataDir || process.env.DATA_DIR || path.join(process.cwd(), 'data');
   if (dir !== ':memory:') fs.mkdirSync(dir, { recursive: true });
+  // `dir` is exposed so the media vault stores files next to the database.
+  const where = dir === ':memory:' ? undefined : dir;
   if (driver === 'auto' || driver === 'sqlite') {
     const s = openSqlite(dir === ':memory:' ? ':memory:' : path.join(dir, 'open-post.db'));
-    if (s) return s;
+    if (s) { if (where) s.dir = where; return s; }
     if (driver === 'sqlite') throw new Error('STORE_DRIVER=sqlite but neither node:sqlite nor better-sqlite3 is available');
   }
-  return openJson(path.join(dir, 'open-post.json'));
+  const j = openJson(path.join(dir, 'open-post.json'));
+  if (where) j.dir = where;
+  return j;
 }
 
 module.exports = { openStore };

@@ -143,6 +143,20 @@ paths:
     post:
       summary: Per-channel preflight checks (platform limits) without publishing
       responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { postId: { type: string }, ok: { type: boolean }, channels: { type: array, items: { type: object, properties: { channelId: { type: string }, channelType: { type: string }, ok: { type: boolean }, errors: { type: array, items: { type: string } } } } } } } } } }, '404': { $ref: '#/components/responses/NotFound' } }
+  /api/media:
+    get: { summary: List media assets, responses: { '200': { description: OK } } }
+    post: { summary: Upload a media asset (raw body, Content-Type image/* or video/*), responses: { '201': { description: Created }, '400': { $ref: '#/components/responses/BadRequest' } } }
+  /api/media/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { summary: Download an asset, responses: { '200': { description: Binary }, '404': { $ref: '#/components/responses/NotFound' } } }
+    delete: { summary: Delete an asset, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+  /api/oauth/{type}/start:
+    get: { summary: Start an OAuth connect flow for a channel (returns the provider URL and a state), responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/BadRequest' } } }
+  /api/oauth/{type}/callback:
+    get: { summary: OAuth callback (state-verified, no bearer token), responses: { '200': { description: Connected }, '400': { $ref: '#/components/responses/BadRequest' } } }
+  /api/channels/{id}/disconnect:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post: { summary: Delete the stored OAuth tokens for a channel, responses: { '200': { description: OK } } }
   /api/autopilot:
     get: { summary: Get autopilot settings, responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Autopilot' } } } } } }
     put: { summary: Update autopilot settings (partial), requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Autopilot' } } } }, responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/BadRequest' } } }

@@ -5,11 +5,16 @@
  * config (subreddit, webhook URL). The driver resolves `${envPrefix}_<KEY>`.
  */
 const crypto = require('crypto');
+const fs = require('fs');
 const { assertSafeWebhookUrl } = require('../net-guard');
 // Limits and the per-platform text come from the registry — never from numbers in this file.
 const { normalizeType, textFor, threadParts, capabilities, charCount } = require('../platforms');
 
-const DEFAULT_PREFIX = { x: 'X', linkedin: 'LINKEDIN', reddit: 'REDDIT', bluesky: 'BLUESKY', webhook: 'WEBHOOK', sandbox: 'SANDBOX' };
+const DEFAULT_PREFIX = {
+  x: 'X', linkedin: 'LINKEDIN', reddit: 'REDDIT', bluesky: 'BLUESKY', webhook: 'WEBHOOK', sandbox: 'SANDBOX',
+  mastodon: 'MASTODON', telegram: 'TELEGRAM', discord: 'DISCORD', wordpress: 'WORDPRESS', facebook: 'FACEBOOK',
+  threads: 'THREADS', instagram: 'INSTAGRAM', pinterest: 'PINTEREST', youtube: 'YOUTUBE', tiktok: 'TIKTOK',
+};
 const TYPES = Object.keys(DEFAULT_PREFIX);
 const REQUIRED = {
   x: [['API_KEY', 'API_SECRET', 'ACCESS_TOKEN', 'ACCESS_SECRET'], ['OAUTH2_USER_TOKEN']],
@@ -18,6 +23,16 @@ const REQUIRED = {
   bluesky: [['IDENTIFIER', 'APP_PASSWORD']],
   webhook: [['URL']],
   sandbox: [[]],
+  mastodon: [['INSTANCE', 'ACCESS_TOKEN']],
+  telegram: [['BOT_TOKEN', 'CHAT_ID']],
+  discord: [['WEBHOOK_URL']],
+  wordpress: [['URL', 'USERNAME', 'APP_PASSWORD']],
+  facebook: [['PAGE_ID', 'PAGE_ACCESS_TOKEN']],
+  threads: [['USER_ID', 'ACCESS_TOKEN']],
+  instagram: [['USER_ID', 'ACCESS_TOKEN']],
+  pinterest: [['ACCESS_TOKEN', 'BOARD_ID']],
+  youtube: [['ACCESS_TOKEN']],
+  tiktok: [['ACCESS_TOKEN']],
 };
 
 function envFor(channel, env = process.env) {
@@ -43,6 +58,18 @@ async function ok(res, label) {
   const err = new Error(`${label} HTTP ${res.status}: ${body.slice(0, 500)}`);
   err.status = res.status;
   throw err;
+}
+
+/** Media assets on a post: [{ id, kind, bytes, sha256, path, url, contentType }] resolved by the service. */
+function mediaOf(post) { return Array.isArray(post.media) ? post.media : []; }
+function mediaBlob(asset) { return new Blob([fs.readFileSync(asset.path)], { type: asset.contentType }); }
+/** Resume a thread from the checkpoint a previous attempt saved (only when the text is unchanged). */
+function threadCheckpoint(parts, progress) {
+  const contentHash = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  const ids = progress && progress.contentHash === contentHash && Array.isArray(progress.remoteIds) && progress.remoteIds.length <= parts.length
+    ? progress.remoteIds.slice()
+    : [];
+  return { contentHash, ids };
 }
 
 // ---------- X (Twitter) API v2 ----------
@@ -72,10 +99,7 @@ async function publishX(channel, post, { fetch, env, progress, onProgress }) {
   for (const p of parts) if (charCount(p) > caps.textLimit) throw new Error(`${caps.label} post exceeds ${caps.textLimit} characters (${charCount(p)}). Shorten it or split with a line containing ---`);
   // Resume a half-published thread instead of posting its first tweets again. Progress is only
   // reused when it was recorded for this exact thread text.
-  const contentHash = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-  const ids = progress && progress.contentHash === contentHash && Array.isArray(progress.remoteIds) && progress.remoteIds.length <= parts.length
-    ? progress.remoteIds.slice()
-    : [];
+  const { contentHash, ids } = threadCheckpoint(parts, progress);
   for (let i = ids.length; i < parts.length; i++) {
     const body = { text: parts[i] };
     if (ids.length) body.reply = { in_reply_to_tweet_id: ids[ids.length - 1] };
@@ -222,7 +246,270 @@ async function publishSandbox(channel, post) {
   return { sandbox: true, remoteId: null, url: null, preview: textFor(post, normalizeType(channel.config && channel.config.simulate) || 'x').text };
 }
 
-const DRIVERS = { x: publishX, linkedin: publishLinkedIn, reddit: publishReddit, bluesky: publishBluesky, webhook: publishWebhook, sandbox: publishSandbox };
+
+// ---------- Mastodon (RC2.3) ----------
+async function publishMastodon(channel, post, { fetch, env, progress, onProgress, accessToken }) {
+  const get = envFor(channel, env);
+  const base = String(get('INSTANCE') || env.MASTODON_INSTANCE || '').replace(/\/+$/, '');
+  const token = accessToken || get('ACCESS_TOKEN');
+  if (!base) throw new Error('Mastodon channel needs MASTODON_INSTANCE (e.g. https://mastodon.social)');
+  const caps = capabilities('mastodon');
+  const mediaIds = [];
+  for (const m of mediaOf(post)) {
+    const form = new FormData();
+    form.append('file', mediaBlob(m), m.filename || m.id);
+    const res = await fetch(`${base}/api/v2/media`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+    const data = await ok(res, 'Mastodon media');
+    if (!data || !data.id) throw new Error('Mastodon media upload returned no id');
+    mediaIds.push(String(data.id));
+  }
+  const parts = threadParts(post, 'mastodon');
+  for (const p of parts) if (charCount(p) > caps.textLimit) throw new Error(`Mastodon post exceeds ${caps.textLimit} characters (${charCount(p)})`);
+  const { contentHash, ids } = threadCheckpoint(parts, progress);
+  let firstUrl = null;
+  for (let i = ids.length; i < parts.length; i++) {
+    const body = { status: parts[i], visibility: 'public' };
+    if (mediaIds.length && i === 0) body.media_ids = mediaIds;
+    if (ids.length) body.in_reply_to_id = ids[ids.length - 1];
+    const res = await fetch(`${base}/api/v1/statuses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Idempotency-Key': `${post.id}:${i}` },
+      body: JSON.stringify(body),
+    });
+    const data = await ok(res, 'Mastodon API');
+    if (!data || !data.id) throw new Error('Mastodon API returned a success status with no status id');
+    ids.push(String(data.id));
+    if (i === 0) firstUrl = data.url || null;
+    if (onProgress) await onProgress({ contentHash, remoteIds: ids.slice() });
+  }
+  return { remoteId: ids[0], remoteIds: ids, url: firstUrl };
+}
+
+// ---------- Telegram ----------
+async function publishTelegram(channel, post, { fetch, env }) {
+  const get = envFor(channel, env);
+  const base = `https://api.telegram.org/bot${get('BOT_TOKEN')}`;
+  const { text } = textFor(post, 'telegram');
+  const media = mediaOf(post);
+  let res;
+  if (media.length) {
+    const form = new FormData();
+    form.append('chat_id', get('CHAT_ID'));
+    form.append('caption', text.slice(0, 1024));
+    form.append('photo', mediaBlob(media[0]), media[0].filename || 'photo');
+    res = await fetch(`${base}/sendPhoto`, { method: 'POST', body: form });
+  } else {
+    res = await fetch(`${base}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: get('CHAT_ID'), text }) });
+  }
+  const data = await ok(res, 'Telegram API');
+  if (!data || !data.ok || !data.result || !data.result.message_id) throw new Error('Telegram API returned no message id');
+  return { remoteId: String(data.result.message_id), url: null };
+}
+
+// ---------- Discord (webhook) ----------
+async function publishDiscord(channel, post, { fetch, env }) {
+  const get = envFor(channel, env);
+  const url = (channel.config && channel.config.url) || get('WEBHOOK_URL');
+  if (!url) throw new Error('Discord channel needs config.url or DISCORD_WEBHOOK_URL');
+  const target = await assertSafeWebhookUrl(url, { env });
+  target.searchParams.set('wait', 'true');
+  const { text } = textFor(post, 'discord');
+  const media = mediaOf(post);
+  let res;
+  if (media.length) {
+    const form = new FormData();
+    form.append('payload_json', JSON.stringify({ content: text }));
+    form.append('files[0]', mediaBlob(media[0]), media[0].filename || 'file');
+    res = await fetch(target, { method: 'POST', body: form, redirect: 'manual' });
+  } else {
+    res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: text }), redirect: 'manual' });
+  }
+  if (res.status >= 300 && res.status < 400) throw new Error(`Discord answered with a redirect (HTTP ${res.status}); redirects are not followed`);
+  if (!res.ok) throw new Error(`Discord webhook HTTP ${res.status}`);
+  let id = null;
+  try { const j = await res.json(); id = j && j.id ? String(j.id) : null; } catch (_) { /* 204, no body */ }
+  return { remoteId: id, url: null };
+}
+
+// ---------- WordPress ----------
+async function publishWordPress(channel, post, { fetch, env }) {
+  const get = envFor(channel, env);
+  const base = String(get('URL')).replace(/\/+$/, '');
+  if (!base) throw new Error('WordPress channel needs WORDPRESS_URL');
+  const auth = `Basic ${Buffer.from(`${get('USERNAME')}:${get('APP_PASSWORD')}`).toString('base64')}`;
+  const caps = capabilities('wordpress');
+  const { text, title } = textFor(post, 'wordpress');
+  const postTitle = [...String(title || text.split('\n')[0] || '')].slice(0, caps.titleLimit).join('');
+  let featured = null;
+  const media = mediaOf(post);
+  if (media.length) {
+    const m = media[0];
+    const up = await fetch(`${base}/wp-json/wp/v2/media`, {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': m.contentType, 'Content-Disposition': `attachment; filename="${m.filename || m.id}"` },
+      body: mediaBlob(m),
+    });
+    const md = await ok(up, 'WordPress media');
+    if (!md || !md.id) throw new Error('WordPress media upload returned no id');
+    featured = md.id;
+  }
+  const res = await fetch(`${base}/wp-json/wp/v2/posts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: auth },
+    body: JSON.stringify({ title: postTitle, content: text, status: 'publish', ...(featured ? { featured_media: featured } : {}) }),
+  });
+  const data = await ok(res, 'WordPress API');
+  if (!data || !data.id) throw new Error('WordPress API returned a success status with no post id');
+  return { remoteId: String(data.id), url: data.link || null };
+}
+
+// ---------- Facebook page ----------
+async function publishFacebook(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('PAGE_ACCESS_TOKEN');
+  const pageId = get('PAGE_ID');
+  const { text } = textFor(post, 'facebook');
+  const media = mediaOf(post);
+  if (media.length && !media[0].url) throw new Error('Facebook fetches media by URL — set PUBLIC_URL so the asset can be reached');
+  const base = `https://graph.facebook.com/v21.0/${pageId}`;
+  const res = media.length
+    ? await fetch(`${base}/photos`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: media[0].url, caption: text, access_token: token }) })
+    : await fetch(`${base}/feed`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, access_token: token }) });
+  const data = await ok(res, 'Facebook API');
+  if (!data || (!data.id && !data.post_id)) throw new Error('Facebook API returned a success status with no post id');
+  return { remoteId: String(data.post_id || data.id), url: null };
+}
+
+// ---------- Threads ----------
+async function publishThreads(channel, post, { fetch, env, progress, onProgress, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('ACCESS_TOKEN');
+  const userId = get('USER_ID');
+  const base = `https://graph.threads.net/v1.0/${userId}`;
+  const parts = threadParts(post, 'threads');
+  const media = mediaOf(post);
+  if (media.length && !media[0].url) throw new Error('Threads fetches media by URL — set PUBLIC_URL so the asset can be reached');
+  const { contentHash, ids } = threadCheckpoint(parts, progress);
+  for (let i = ids.length; i < parts.length; i++) {
+    const create = { media_type: media.length && i === 0 ? 'IMAGE' : 'TEXT', text: parts[i], access_token: token };
+    if (media.length && i === 0) create.image_url = media[0].url;
+    const c = await ok(await fetch(`${base}/threads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(create) }), 'Threads API');
+    if (!c || !c.id) throw new Error('Threads API returned no container id');
+    const p = await ok(await fetch(`${base}/threads_publish`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ creation_id: c.id, access_token: token }) }), 'Threads API');
+    if (!p || !p.id) throw new Error('Threads API returned no post id');
+    ids.push(String(p.id));
+    if (onProgress) await onProgress({ contentHash, remoteIds: ids.slice() });
+  }
+  return { remoteId: ids[0], remoteIds: ids, url: null };
+}
+
+// ---------- Instagram (Instagram Graph API) ----------
+async function publishInstagram(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('ACCESS_TOKEN');
+  const userId = get('USER_ID');
+  const { text } = textFor(post, 'instagram');
+  const media = mediaOf(post);
+  if (!media.length) throw new Error('Instagram needs an image or video');
+  const m = media[0];
+  if (!m.url) throw new Error('Instagram fetches media by URL — set PUBLIC_URL so the asset can be reached');
+  const base = `https://graph.facebook.com/v21.0/${userId}`;
+  const container = await ok(await fetch(`${base}/media`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ [m.kind === 'video' ? 'video_url' : 'image_url']: m.url, caption: text, access_token: token }),
+  }), 'Instagram API');
+  if (!container || !container.id) throw new Error('Instagram API returned no container id');
+  const published = await ok(await fetch(`${base}/media_publish`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ creation_id: container.id, access_token: token }),
+  }), 'Instagram API');
+  if (!published || !published.id) throw new Error('Instagram API returned no post id');
+  return { remoteId: String(published.id), url: null };
+}
+
+// ---------- Pinterest ----------
+async function publishPinterest(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('ACCESS_TOKEN');
+  const { text, title } = textFor(post, 'pinterest');
+  const media = mediaOf(post);
+  if (!media.length || !media[0].url) throw new Error('Pinterest needs an image and PUBLIC_URL so it can be fetched');
+  const res = await fetch('https://api.pinterest.com/v5/pins', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ board_id: get('BOARD_ID'), title: title || undefined, description: text, media_source: { source_type: 'image_url', url: media[0].url } }),
+  });
+  const data = await ok(res, 'Pinterest API');
+  if (!data || !data.id) throw new Error('Pinterest API returned no pin id');
+  return { remoteId: String(data.id), url: null };
+}
+
+// ---------- YouTube (resumable upload) ----------
+async function publishYouTube(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('ACCESS_TOKEN');
+  const caps = capabilities('youtube');
+  const video = mediaOf(post).find((m) => m.kind === 'video');
+  if (!video) throw new Error('YouTube needs a video file');
+  const { text, title } = textFor(post, 'youtube');
+  const snippet = { title: [...String(title || text.split('\n')[0] || 'Untitled')].slice(0, caps.titleLimit).join(''), description: text, categoryId: '22' };
+  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Upload-Content-Type': video.contentType, 'X-Upload-Content-Length': String(video.bytes) },
+    body: JSON.stringify({ snippet, status: { privacyStatus: 'public' } }),
+  });
+  const location = init.headers.get('location');
+  if (!init.ok || !location) throw new Error(`YouTube upload could not start: HTTP ${init.status}`);
+  const put = await fetch(location, { method: 'PUT', headers: { 'Content-Type': video.contentType }, body: mediaBlob(video) });
+  const data = await ok(put, 'YouTube API');
+  if (!data || !data.id) throw new Error('YouTube API returned no video id');
+  return { remoteId: String(data.id), url: `https://www.youtube.com/watch?v=${data.id}` };
+}
+
+// ---------- TikTok (pull from URL) ----------
+async function publishTikTok(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const token = accessToken || get('ACCESS_TOKEN');
+  const video = mediaOf(post).find((m) => m.kind === 'video');
+  if (!video) throw new Error('TikTok needs a video file');
+  if (!video.url) throw new Error('TikTok pulls the video by URL — set PUBLIC_URL so the asset can be reached');
+  const { text } = textFor(post, 'tiktok');
+  const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ post_info: { title: text.slice(0, 2200) }, source_info: { source: 'PULL_FROM_URL', video_url: video.url } }),
+  });
+  const data = await ok(res, 'TikTok API');
+  const id = data && data.data && data.data.publish_id;
+  if (!id) throw new Error('TikTok API returned no publish id');
+  return { remoteId: String(id), url: null };
+}
+
+// ---------- Reconciliation (RC2.4) ----------
+// Called before a retry for a delivery whose outcome is unknown (a timeout after sending).
+// Returns { remoteId, url } when the post is already there, null when it is safe to send again.
+async function reconcileMastodon(channel, post, { fetch, env, accessToken }) {
+  const get = envFor(channel, env);
+  const base = String(get('INSTANCE') || env.MASTODON_INSTANCE || '').replace(/\/+$/, '');
+  const token = accessToken || get('ACCESS_TOKEN');
+  const first = threadParts(post, 'mastodon')[0] || '';
+  const me = await ok(await fetch(`${base}/api/v1/accounts/verify_credentials`, { headers: { Authorization: `Bearer ${token}` } }), 'Mastodon API');
+  const list = await ok(await fetch(`${base}/api/v1/accounts/${me.id}/statuses?limit=20`, { headers: { Authorization: `Bearer ${token}` } }), 'Mastodon API');
+  const needle = first.slice(0, 60);
+  const hit = (Array.isArray(list) ? list : []).find((s) => s && typeof s.content === 'string' && s.content.replace(/<[^>]+>/g, '').includes(needle));
+  return hit ? { remoteId: String(hit.id), url: hit.url || null } : null;
+}
+const RECONCILERS = { mastodon: reconcileMastodon };
+
+async function reconcile(channel, post, opts = {}) {
+  const fn = RECONCILERS[normalizeType(channel.type)];
+  if (!fn) return null;
+  return fn(channel, post, opts);
+}
+
+const DRIVERS = {
+  x: publishX, linkedin: publishLinkedIn, reddit: publishReddit, bluesky: publishBluesky, webhook: publishWebhook, sandbox: publishSandbox,
+  mastodon: publishMastodon, telegram: publishTelegram, discord: publishDiscord, wordpress: publishWordPress, facebook: publishFacebook,
+  threads: publishThreads, instagram: publishInstagram, pinterest: publishPinterest, youtube: publishYouTube, tiktok: publishTikTok,
+};
 
 /**
  * Publish one post to one channel.
@@ -251,8 +538,8 @@ async function publish(channel, post, opts = {}) {
   const driver = DRIVERS[type];
   if (!driver) throw new Error(`Unsupported channel type: ${channel.type}`);
   const status = credentialStatus(channel, env);
-  if (!status.ready) throw new Error(`Channel "${channel.name}" is missing env vars: ${status.missing.join(', ')}`);
-  return driver(channel, post, { fetch: fetchImpl, env, progress: opts.progress, onProgress: opts.onProgress });
+  if (!status.ready && !opts.accessToken) throw new Error(`Channel "${channel.name}" is missing env vars: ${status.missing.join(', ')}`);
+  return driver(channel, post, { fetch: fetchImpl, env, progress: opts.progress, onProgress: opts.onProgress, accessToken: opts.accessToken });
 }
 
-module.exports = { publish, credentialStatus, normalizeType, oauth1Header, buildFacets, TYPES, DEFAULT_PREFIX };
+module.exports = { publish, reconcile, credentialStatus, normalizeType, oauth1Header, buildFacets, TYPES, DEFAULT_PREFIX };

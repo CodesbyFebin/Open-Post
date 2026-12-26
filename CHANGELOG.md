@@ -46,6 +46,22 @@ All notable changes to this project are documented here. The format is based on 
 - `docs/design/oauth-token-store.md`: design note for the RC2.1 token store (encrypted at rest, key from the environment, lease-protected refresh).
 - New `test/platforms.test.js` (7 tests).
 
+### RC2.1 — OAuth token store
+- `src/tokens.js`: AES-256-GCM encrypted tokens in a `tokens` collection, key from `TOKEN_ENCRYPTION_KEY`, channel id + field bound as additional authenticated data.
+- `src/oauth.js`: provider table (Pinterest, Facebook, Threads, Instagram, YouTube, TikTok, Mastodon), PKCE, authorize URL, code exchange, refresh.
+- `GET /api/oauth/:type/start` and `GET /api/oauth/:type/callback` (single-use state), `POST /api/channels/:id/disconnect`, `accessTokenFor()` with a lease-protected refresh, `needs_reauth` on a failed refresh. `channelView.credentials` reports `connected`, `expiresAt`, `scopes`, `needsReauth` — never the token.
+
+### RC2.2 — Media Vault
+- `POST /api/media` (raw body), `GET /api/media`, `GET /api/media/:id`, `DELETE /api/media/:id`, and the public `GET /media/:id` route for platforms that fetch by URL. Assets are deduplicated by sha256 under `DATA_DIR/media` (`MEDIA_MAX_BYTES`, `PUBLIC_URL`).
+- Posts carry `media: [assetId]`; validation checks kind, count and size; `mediaUpload` in the registry says which drivers actually upload.
+
+### RC2.3 — ten new adapters
+- `mastodon`, `telegram`, `discord`, `wordpress`, `facebook`, `threads`, `instagram`, `pinterest`, `youtube`, `tiktok` — each with limits in the registry, a `docs/Setup-*.md` page, id validation and a timeout. Mastodon, Telegram, Discord, WordPress upload files; Instagram, Threads, Pinterest, Facebook and TikTok fetch them by URL; YouTube uses a resumable upload.
+
+### RC2.4 — reconciliation
+- A request that times out after sending is recorded with `unknown: true`; before the retry the driver's `reconcile()` (Mastodon) checks whether the post already exists, and the result is used instead of posting again.
+- New `test/rc2.test.js` (12 tests).
+
 ## [1.1.0] - 2026-10-21
 
 ### Added

@@ -15,13 +15,26 @@ function normalizeType(t) {
 /** Characters as people count them (code points), not UTF-16 units. */
 const charCount = (s) => [...String(s == null ? '' : s)].length;
 
+// `mediaUpload: true` means the driver in this repo actually uploads the file.
+// Without it a post that carries media is refused with a clear message (validation).
 const PLATFORMS = {
   x: { label: 'X', textLimit: 280, thread: true, media: ['image', 'video', 'gif'], maxMedia: 4, maxMediaBytes: 5 * 1024 * 1024 },
   linkedin: { label: 'LinkedIn', textLimit: 3000, thread: false, media: ['image', 'video'], maxMedia: 9, maxMediaBytes: 200 * 1024 * 1024 },
   reddit: { label: 'Reddit', textLimit: 40000, titleLimit: 300, thread: false, media: ['image'], maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
   bluesky: { label: 'Bluesky', textLimit: 300, thread: false, media: ['image'], maxMedia: 4, maxMediaBytes: 1 * 1024 * 1024 },
   webhook: { label: 'Webhook', textLimit: null, thread: false, media: [] },
-  sandbox: { label: 'Sandbox', textLimit: null, thread: true, media: ['image', 'video', 'gif'] },
+  sandbox: { label: 'Sandbox', textLimit: null, thread: true, media: ['image', 'video', 'gif'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+
+  mastodon: { label: 'Mastodon', textLimit: 500, thread: true, media: ['image', 'video'], mediaUpload: true, maxMedia: 4, maxMediaBytes: 16 * 1024 * 1024 },
+  telegram: { label: 'Telegram', textLimit: 4096, thread: false, media: ['image'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 10 * 1024 * 1024 },
+  discord: { label: 'Discord', textLimit: 2000, thread: false, media: ['image', 'video'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+  wordpress: { label: 'WordPress', textLimit: null, titleLimit: 200, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
+  facebook: { label: 'Facebook', textLimit: 63206, thread: false, media: ['image'], mediaUpload: true, maxMedia: 10, maxMediaBytes: 25 * 1024 * 1024 },
+  threads: { label: 'Threads', textLimit: 500, thread: true, media: ['image'], mediaUpload: true, maxMedia: 20, maxMediaBytes: 8 * 1024 * 1024 },
+  instagram: { label: 'Instagram', textLimit: 2200, thread: false, media: ['image', 'video'], mediaUpload: true, requiresMedia: true, maxMedia: 10, maxMediaBytes: 100 * 1024 * 1024 },
+  pinterest: { label: 'Pinterest', textLimit: 500, titleLimit: 100, requiresTitle: true, thread: false, media: ['image'], mediaUpload: true, requiresMedia: true, maxMedia: 1, maxMediaBytes: 20 * 1024 * 1024 },
+  youtube: { label: 'YouTube', textLimit: 5000, titleLimit: 100, requiresTitle: true, thread: false, media: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
+  tiktok: { label: 'TikTok', textLimit: 2200, thread: false, media: ['video'], maxMedia: 1, maxMediaBytes: 256 * 1024 * 1024 },
 };
 
 /** Capabilities for a channel type, or null when the type is unknown. */
@@ -76,17 +89,24 @@ function validateForChannel(channel, post) {
     }
   }
 
-  // Only an explicit title is checked; without one Reddit derives it from the first line.
-  if (caps.titleLimit && typeof textFor(post, type).title === 'string' && charCount(textFor(post, type).title) > caps.titleLimit) {
-    errors.push(`${label} title is ${charCount(textFor(post, type).title)} characters; the limit is ${caps.titleLimit}`);
+  // A title is explicit, or derived from the first line. Platforms that need one must have a title.
+  const explicitTitle = typeof textFor(post, type).title === 'string' ? textFor(post, type).title : '';
+  const title = (explicitTitle || text.split('\n')[0] || '').trim();
+  if (caps.titleLimit && (caps.requiresTitle || explicitTitle) && charCount(title) > caps.titleLimit) {
+    errors.push(`${label} title is ${charCount(title)} characters; the limit is ${caps.titleLimit}`);
   }
+  if (caps.requiresTitle && !title) errors.push(`${label} needs a title`);
 
-  if (Array.isArray(post.media) && post.media.length) {
-    if (post.media.length > (caps.maxMedia || 0)) errors.push(`${label} allows ${caps.maxMedia || 0} media file(s); this post has ${post.media.length}`);
-    for (const m of post.media) {
+  const media = Array.isArray(post.media) ? post.media : [];
+  if (media.length) {
+    if (caps.mediaUpload !== true) errors.push(`${label}: media publishing is not implemented yet`);
+    if (media.length > (caps.maxMedia || 0)) errors.push(`${label} allows ${caps.maxMedia || 0} media file(s); this post has ${media.length}`);
+    for (const m of media) {
       if (!caps.media.includes(m.kind)) errors.push(`${label} does not accept ${m.kind} files`);
       else if (caps.maxMediaBytes && m.bytes > caps.maxMediaBytes) errors.push(`${label} ${m.kind} is ${m.bytes} bytes; the limit is ${caps.maxMediaBytes}`);
     }
+  } else if (caps.requiresMedia) {
+    errors.push(`${label} needs at least one ${caps.media.join(' or ')}`);
   }
 
   return errors;

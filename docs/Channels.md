@@ -10,6 +10,25 @@ A **channel** is one account on one network. Open Post never stores secrets in i
 | `bluesky` | `BLUESKY` | [Setup: Bluesky](Setup-Bluesky) |
 | `webhook` | `WEBHOOK` | [Setup: Webhooks (n8n, Make, Zapier)](Setup-Webhooks) |
 | `sandbox` | — | No setup. Records a delivery without any network call |
+| `mastodon` | `MASTODON` | [Setup: Mastodon](Setup-Mastodon) |
+| `telegram` | `TELEGRAM` | [Setup: Telegram](Setup-Telegram) |
+| `discord` | `DISCORD` | [Setup: Discord](Setup-Discord) |
+| `wordpress` | `WORDPRESS` | [Setup: WordPress](Setup-WordPress) |
+| `facebook` | `FACEBOOK` | [Setup: Facebook Page](Setup-FacebookPage) |
+| `threads` | `THREADS` | [Setup: Threads](Setup-Threads) |
+| `instagram` | `INSTAGRAM` | [Setup: Instagram](Setup-Instagram) |
+| `pinterest` | `PINTEREST` | [Setup: Pinterest](Setup-Pinterest) |
+| `youtube` | `YOUTUBE` | [Setup: YouTube](Setup-YouTube) |
+| `tiktok` | `TIKTOK` | [Setup: TikTok](Setup-TikTok) |
+
+## OAuth channels
+
+Pinterest, Facebook, Threads, Instagram, YouTube, TikTok and Mastodon can take their token from an
+OAuth connect flow instead of an environment variable: create the channel, call
+`GET /api/oauth/<type>/start?channelId=<id>`, open the returned URL and approve access. The tokens are
+stored encrypted with `TOKEN_ENCRYPTION_KEY` (see `docs/design/oauth-token-store.md`); the API only
+reports `credentials.connected`, `expiresAt`, `scopes` and `needsReauth`. `POST /api/channels/:id/disconnect`
+removes them.
 
 ## Multiple accounts on one network
 
