@@ -17,6 +17,9 @@
 - [Reddit](Setup-Reddit)
 - [Bluesky](Setup-Bluesky)
 - [Webhooks: n8n, Make, Zapier](Setup-Webhooks)
+- [Mastodon](Setup-Mastodon) · [Telegram](Setup-Telegram) · [Discord](Setup-Discord) · [WordPress](Setup-WordPress)
+- [Facebook](Setup-FacebookPage) · [Threads](Setup-Threads) · [Instagram](Setup-Instagram) · [Pinterest](Setup-Pinterest)
+- [YouTube](Setup-YouTube) · [TikTok](Setup-TikTok)
 
 ### 🖥 Using Open Post
 - [Dashboard guide](Dashboard-Guide)

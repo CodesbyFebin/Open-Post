@@ -6,6 +6,7 @@ const { HttpError } = require('./service');
 const drivers = require('./drivers');
 const llm = require('./llm');
 const { redact } = require('./redact');
+const platforms = require('./platforms');
 const pkg = require('../package.json');
 
 /** Small in-memory per-IP request limiter — no extra dependency (OP-12). */
@@ -43,6 +44,23 @@ function createApp(svc, { env = process.env } = {}) {
 
   app.get('/api/health', (req, res) => res.json({ status: 'ok', app: 'open-post', version: pkg.version, store: svc.store.kind, sandboxMode: svc.sandbox, uptimeSeconds: Math.round(process.uptime()) }));
 
+  // Public, unauthenticated media: platforms (Instagram, Pinterest, …) fetch assets by URL.
+  // The id is the file's sha256 prefix, so it cannot be guessed without already having the file.
+  app.get('/media/:id', (req, res, next) => {
+    try {
+      const asset = svc.vault.get(req.params.id);
+      res.set('Content-Type', asset.contentType);
+      res.set('Cache-Control', 'public, max-age=300');
+      res.send(svc.vault.read(asset.id));
+    } catch (err) { next(err); }
+  });
+
+  // OAuth callback: a browser lands here without the bearer header — the single-use state is the check.
+  app.get('/api/oauth/:type/callback', (req, res, next) => {
+    Promise.resolve(svc.oauthCallback(req.params.type, { code: req.query.code, state: req.query.state }))
+      .then((out) => res.json(out)).catch(next);
+  });
+
   // Rate limit every /api route except the health check (RATE_LIMIT_MAX per minute per IP).
   const rlMax = Number(env.RATE_LIMIT_MAX === undefined ? 300 : env.RATE_LIMIT_MAX);
   if (!(String(env.RATE_LIMIT_DISABLED || '').toLowerCase() === 'true') && rlMax > 0) {
@@ -68,9 +86,12 @@ function createApp(svc, { env = process.env } = {}) {
   app.get('/api/config', (req, res) => res.json({
     version: pkg.version, store: svc.store.kind, sandboxMode: svc.sandbox, aiProvider: (env.AI_PROVIDER || 'heuristic'),
     channelTypes: drivers.TYPES, defaultEnvPrefix: drivers.DEFAULT_PREFIX, personas: llm.PERSONAS, authRequired: !!env.API_TOKEN,
+    platforms: platforms.describe(),
   }));
 
   app.get('/api/channels', a(() => svc.listChannels()));
+  app.post('/api/channels/:id/disconnect', a((req) => svc.disconnectChannel(req.params.id)));
+  app.get('/api/oauth/:type/start', a((req) => svc.oauthStart(req.params.type, { channelId: req.query.channelId, redirectUri: req.query.redirectUri })));
   app.post('/api/channels', a((req, res) => { res.status(201); return svc.createChannel(req.body); }));
   app.get('/api/channels/:id', a((req) => svc.channelView(svc.getChannel(req.params.id))));
   app.put('/api/channels/:id', a((req) => svc.updateChannel(req.params.id, req.body)));
@@ -82,6 +103,7 @@ function createApp(svc, { env = process.env } = {}) {
   app.put('/api/posts/:id', a((req) => svc.updatePost(req.params.id, req.body)));
   app.delete('/api/posts/:id', a((req) => svc.deletePost(req.params.id)));
   app.post('/api/posts/:id/publish-now', a((req) => svc.publishPost(req.params.id)));
+  app.post('/api/posts/:id/validate', a((req) => svc.preflightPost(req.params.id)));
 
   app.get('/api/autopilot', a(() => svc.getAutopilot()));
   app.put('/api/autopilot', a((req) => svc.updateAutopilot(req.body)));
@@ -93,6 +115,20 @@ function createApp(svc, { env = process.env } = {}) {
     return svc.generate(req.body);
   }));
   app.get('/api/analytics', a(() => svc.analytics()));
+
+  // Media vault (RC2.2): upload is a raw binary body with a Content-Type, plus an optional ?filename=
+  const rawMedia = express.raw({ type: () => true, limit: Number(env.MEDIA_MAX_BYTES || 25 * 1024 * 1024) });
+  app.get('/api/media', a(() => svc.listMedia()));
+  app.post('/api/media', rawMedia, a((req, res) => {
+    res.status(201);
+    return svc.uploadMedia({ data: req.body, contentType: req.get('content-type'), filename: req.query.filename ? String(req.query.filename) : null });
+  }));
+  app.get('/api/media/:id', a((req, res) => {
+    const asset = svc.vault.get(req.params.id);
+    res.set('Content-Type', asset.contentType);
+    res.send(svc.vault.read(asset.id));
+  }));
+  app.delete('/api/media/:id', a((req) => svc.deleteMedia(req.params.id)));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
   app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));

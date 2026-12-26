@@ -17,6 +17,10 @@ Everything is configured with environment variables, usually through `.env`. See
 | `RATE_LIMIT_MAX` | `300` | Requests per IP per window on `/api/*` (the health check is exempt); over the limit returns `429` with `Retry-After` |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Length of the rate-limit window |
 | `RATE_LIMIT_DISABLED` | `false` | `true` turns the rate limiter off |
+
+## Per-platform credentials
+
+Each channel reads `<PREFIX>_<KEY>` from the environment (see [Channels](Channels) and the `Setup-*` pages). OAuth connect flows also read `<TYPE>_CLIENT_ID` and `<TYPE>_CLIENT_SECRET`, e.g. `PINTEREST_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `MASTODON_INSTANCE`.
 | `NODE_ENV` | — | `production` hides internal error messages |
 
 ## Publishing
@@ -29,6 +33,9 @@ Everything is configured with environment variables, usually through `.env`. See
 | `MAX_PUBLISH_ATTEMPTS` | `3` | Attempts before a post becomes `failed` / `partial`. Backoff is 1, 2, 4 … minutes |
 | `PUBLISH_LEASE_MS` | `300000` | How long a publishing lease lasts before another worker may take the post over. A post interrupted by a crash resumes after this time |
 | `INSTANCE_ID` | random | Name this worker in publish leases (useful when running several workers) |
+| `PUBLIC_URL` | — | Public base URL of this server (e.g. `https://post.example.com`). Needed for OAuth callbacks and for platforms that fetch media by URL |
+| `MEDIA_MAX_BYTES` | `26214400` | Largest media upload (25 MB) |
+| `TOKEN_ENCRYPTION_KEY` | — | 32 bytes (64 hex or base64). Encrypts OAuth tokens at rest; required only for OAuth channels |
 | `PUBLISH_TIMEOUT_MS` | `15000` | Hard timeout on every outbound publish request (`0` turns it off) |
 | `WEBHOOK_ALLOWED_HOSTS` | — | Comma-separated hostnames that may skip the webhook SSRF guard, e.g. `127.0.0.1` for a local receiver. Webhooks to loopback, private and metadata addresses are refused by default |
 

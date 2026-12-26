@@ -37,6 +37,37 @@ All notable changes to this project are documented here. The format is based on 
 - **OP-09** was already covered by the RC1 lease: a post being published cannot be deleted.
 - New `test/hardening.test.js` (15 tests).
 
+### RC2.0 — platform capability model
+- New `src/platforms.js`: one registry per channel type — `textLimit`, `titleLimit`, `thread`, `media[]`, `maxMedia`, `maxMediaBytes`. Drivers, validation, `/api/config` and the dashboard's counters read from it; the hard-coded 280/3000/300 numbers are gone from the drivers.
+- New `validateForChannel(channel, post)`: text length (code points, not UTF-16 units), thread support and per-part length, explicit Reddit title length, media kind/count/size (used once media posts land in RC2.2).
+- `POST /api/posts/:id/validate` returns per-channel findings without publishing; `GET /api/config` now carries `platforms`; `GET /api/channels` adds `capabilities` to each channel.
+- A publish runs the same checks before any network call — a post that cannot fit a channel fails with a named limit and no request is sent.
+- Reddit: an explicit title over the limit is now an error instead of being cut silently; a title derived from the first line is still trimmed.
+- `docs/design/oauth-token-store.md`: design note for the RC2.1 token store (encrypted at rest, key from the environment, lease-protected refresh).
+- New `test/platforms.test.js` (7 tests).
+
+### RC2.1 — OAuth token store
+- `src/tokens.js`: AES-256-GCM encrypted tokens in a `tokens` collection, key from `TOKEN_ENCRYPTION_KEY`, channel id + field bound as additional authenticated data.
+- `src/oauth.js`: provider table (Pinterest, Facebook, Threads, Instagram, YouTube, TikTok, Mastodon), PKCE, authorize URL, code exchange, refresh.
+- `GET /api/oauth/:type/start` and `GET /api/oauth/:type/callback` (single-use state), `POST /api/channels/:id/disconnect`, `accessTokenFor()` with a lease-protected refresh, `needs_reauth` on a failed refresh. `channelView.credentials` reports `connected`, `expiresAt`, `scopes`, `needsReauth` — never the token.
+
+### RC2.2 — Media Vault
+- `POST /api/media` (raw body), `GET /api/media`, `GET /api/media/:id`, `DELETE /api/media/:id`, and the public `GET /media/:id` route for platforms that fetch by URL. Assets are deduplicated by sha256 under `DATA_DIR/media` (`MEDIA_MAX_BYTES`, `PUBLIC_URL`).
+- Posts carry `media: [assetId]`; validation checks kind, count and size; `mediaUpload` in the registry says which drivers actually upload.
+
+### RC2.3 — ten new adapters
+- `mastodon`, `telegram`, `discord`, `wordpress`, `facebook`, `threads`, `instagram`, `pinterest`, `youtube`, `tiktok` — each with limits in the registry, a `docs/Setup-*.md` page, id validation and a timeout. Mastodon, Telegram, Discord, WordPress upload files; Instagram, Threads, Pinterest, Facebook and TikTok fetch them by URL; YouTube uses a resumable upload.
+
+### RC2.2b — media upload for X and LinkedIn
+- X: `POST https://api.x.com/2/media/upload` (multipart, `media_category` `tweet_image`/`tweet_gif`), ids attached to the first tweet only. Works with the OAuth 2.0 user token or OAuth 1.0a.
+- LinkedIn: Images API — `initializeUpload` → `PUT` the bytes to the returned `uploadUrl` → post with `shareMediaCategory: IMAGE` and the `urn:li:image:…` URN. `LINKEDIN_VERSION` (default `202606`) sets the `LinkedIn-Version` header.
+- The registry now says which media kinds each driver actually uploads (`mediaUploadKinds`); video on X and LinkedIn is refused by validation with a clear message.
+- New tests in `test/rc2.test.js` (3).
+
+### RC2.4 — reconciliation
+- A request that times out after sending is recorded with `unknown: true`; before the retry the driver's `reconcile()` (Mastodon) checks whether the post already exists, and the result is used instead of posting again.
+- New `test/rc2.test.js` (12 tests).
+
 ## [1.1.0] - 2026-10-21
 
 ### Added

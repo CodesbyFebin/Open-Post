@@ -44,7 +44,7 @@ curl -s $B/api/health
 curl -s "${AUTH[@]}" $B/api/config
 ```
 
-Returns `version`, `store`, `sandboxMode`, `aiProvider`, `channelTypes` (`["x","linkedin","reddit","bluesky","webhook","sandbox"]`), `defaultEnvPrefix`, `personas` (key → `{ name, instruction }`) and `authRequired`.
+Returns `version`, `store`, `sandboxMode`, `aiProvider`, `channelTypes` (`["x","linkedin","reddit","bluesky","webhook","sandbox"]`), `defaultEnvPrefix`, `personas` (key → `{ name, instruction }`), `authRequired` and `platforms` — the capability registry: for each type `{ label, textLimit, titleLimit?, thread, media[], maxMedia?, maxMediaBytes? }`. The dashboard reads its character counters from it.
 
 ---
 
@@ -119,7 +119,8 @@ curl -s "${AUTH[@]}" -X DELETE $B/api/channels/ch_123
 | `status` | `draft`, `scheduled`, `publishing`, `published`, `partial`, `failed`. A client may only set `draft` or `scheduled`; the rest are set by the server (anything else is a `400`) |
 | `tags`, `evergreen` | |
 | `source` | `manual` or `autopilot` |
-| `attempts`, `deliveries[]`, `lastError` | Publishing state |
+| `media` | Array of asset ids from `POST /api/media` |
+| `attempts`, `deliveries[]`, `lastError` | Publishing state. A delivery with `unknown: true` timed out after sending; the next attempt reconciles before re-posting |
 | `meta` | For autopilot posts: `{ topicId, topic, generatedBy, fallbackReason }` |
 | `createdAt`, `updatedAt`, `publishedAt` | |
 
@@ -190,6 +191,64 @@ curl -s "${AUTH[@]}" -X POST $B/api/posts/post_123/publish-now
 ```
 
 If any channel failed and attempts remain, the post goes back to `scheduled` with backoff (see [Architecture](Architecture)).
+
+Each channel is checked against the platform registry before anything is sent: a post that is too long, uses a thread on a platform without threads, carries a title that is too long or a media kind the platform does not accept fails with that message and no network call is made.
+
+### `POST /api/posts/:id/validate`
+
+Runs those same per-channel checks without publishing or changing the post. Returns `{ postId, ok, channels: [{ channelId, channelType, ok, errors[] }] }`.
+
+```bash
+curl -s "${AUTH[@]}" -X POST $B/api/posts/post_123/validate
+# {"postId":"post_123","ok":false,"channels":[{"channelId":"ch_x","channelType":"x","ok":false,"errors":["X post is 400 characters; the limit is 280"]}]}
+```
+
+---
+
+## Media
+
+Upload a file as the raw request body with its `Content-Type` (`image/*` or `video/*`). The same
+bytes twice return the same asset (`deduped: true`).
+
+### `POST /api/media` → 201
+
+```bash
+curl -s "${AUTH[@]}" -X POST "$B/api/media?filename=cover.png" -H 'Content-Type: image/png' --data-binary @cover.png
+# {"asset":{"id":"asset_1f3a…","sha256":"…","kind":"image","bytes":48213,"contentType":"image/png","filename":"cover.png",…},"deduped":false}
+```
+
+### `GET /api/media` · `GET /api/media/:id` · `DELETE /api/media/:id`
+
+List assets, download one (bearer token), or delete it. Attach assets to a post with `media: ["asset_…"]`.
+
+### `GET /media/:id`
+
+Public, no token: platforms that fetch media by URL (Instagram, Threads, Pinterest, Facebook, TikTok)
+need it. Only available for uploaded assets, addressed by the sha256 prefix of the file. Set
+`PUBLIC_URL` so the URL the drivers build is reachable from the internet.
+
+---
+
+## OAuth connect
+
+For Pinterest, Facebook, Threads, Instagram, YouTube, TikTok and Mastodon the token can come from a
+connect flow instead of an environment variable. Tokens are stored encrypted (`TOKEN_ENCRYPTION_KEY`).
+
+### `GET /api/oauth/:type/start?channelId=<id>`
+
+Returns `{ url, state, expiresAt }` — open `url` in a browser and approve access. The state is single
+use and expires after 10 minutes.
+
+### `GET /api/oauth/:type/callback?code=…&state=…`
+
+The provider redirects here. Exchanges the code, stores the encrypted tokens, and returns
+`{ channelId, connected: true, expiresAt, scopes }`. No bearer token is needed here — the single-use
+state is the check. An expired token is refreshed automatically before a publish (under a lease);
+a failed refresh sets `credentials.needsReauth` on the channel.
+
+### `POST /api/channels/:id/disconnect`
+
+Deletes the stored tokens and clears the channel's OAuth status.
 
 ---
 

@@ -4,6 +4,11 @@ const drivers = require('./drivers');
 const llm = require('./llm');
 const { validateWebhookUrlSync } = require('./net-guard');
 const { redact } = require('./redact');
+const platforms = require('./platforms');
+const oauth = require('./oauth');
+const tokens = require('./tokens');
+const { MediaVault } = require('./media');
+const path = require('path');
 
 const STATUSES = ['draft', 'scheduled', 'publishing', 'published', 'partial', 'failed'];
 // The lifecycle states an API client may set. `publishing`, `published`, `partial` and `failed`
@@ -41,12 +46,103 @@ class OpenPost {
     this.instanceId = env.INSTANCE_ID || `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
     this.leaseMs = Number(env.PUBLISH_LEASE_MS || 5 * 60000);
     this._filling = false; // in-process guard so two fillSlots() calls cannot interleave (OP-07)
+    this.vault = new MediaVault({
+      store, dir: path.join(store.dir || path.join(process.cwd(), 'data'), 'media'),
+      maxBytes: Number(env.MEDIA_MAX_BYTES || 25 * 1024 * 1024), publicUrl: env.PUBLIC_URL || '',
+    });
+  }
+
+  // ---------- media (RC2.2) ----------
+  /** Resolve the asset ids on a post into what validation and the drivers need. */
+  resolveMedia(post) {
+    return (post.media || []).map((id) => this.store.get('assets', id)).filter(Boolean)
+      .map((a) => ({ ...a, path: path.join(this.vault.dir, a.file), url: this.vault.url(a) }));
+  }
+  uploadMedia({ data, contentType, filename }) { return this.vault.put({ data, contentType, filename }); }
+  listMedia() { return this.vault.list().map((a) => ({ ...a, url: this.vault.url(a) })); }
+  getMedia(id) { return { ...this.vault.get(id), url: this.vault.url(this.vault.get(id)) }; }
+  deleteMedia(id) { return this.vault.remove(id); }
+
+  // ---------- OAuth (RC2.1) ----------
+  oauthRedirectUri(type) {
+    const base = String(this.env.PUBLIC_URL || '').replace(/\/+$/, '');
+    if (!base) throw new HttpError(400, 'Set PUBLIC_URL (e.g. https://post.example.com) so the OAuth callback can be built');
+    return `${base}/api/oauth/${type}/callback`;
+  }
+  /** Start a connect flow: returns the provider URL to open, and a single-use state. */
+  oauthStart(type, { channelId, redirectUri } = {}) {
+    const t = drivers.normalizeType(type);
+    const provider = oauth.providerFor(t, this.env);
+    if (!provider) throw new HttpError(400, `OAuth is not configured for channel type ${type}`);
+    if (!provider.clientId || !provider.clientSecret) throw new HttpError(400, `Set ${t.toUpperCase()}_CLIENT_ID and ${t.toUpperCase()}_CLIENT_SECRET first`);
+    const ch = this.getChannel(channelId);
+    if (drivers.normalizeType(ch.type) !== t) throw new HttpError(400, 'channelId is not a channel of this type');
+    const redirect = redirectUri || this.oauthRedirectUri(t);
+    const pkce = oauth.newPkce();
+    const state = crypto.randomBytes(16).toString('hex');
+    const expiresAt = new Date(Date.now() + 10 * 60000).toISOString();
+    this.store.put('oauth', { id: state, type: t, channelId: ch.id, verifier: pkce.verifier, redirectUri: redirect, expiresAt, createdAt: now() });
+    return { url: oauth.authorizeUrl(provider, { redirectUri: redirect, state, codeChallenge: pkce.challenge }), state, expiresAt };
+  }
+  /** The provider redirects here. The signed-in single-use state is what authorises the exchange. */
+  async oauthCallback(type, { code, state } = {}) {
+    const t = drivers.normalizeType(type);
+    const pending = state ? this.store.get('oauth', String(state)) : null;
+    if (!pending || pending.type !== t || Date.parse(pending.expiresAt) < Date.now()) throw new HttpError(400, 'Unknown or expired OAuth state');
+    this.store.del('oauth', pending.id);
+    if (!code) throw new HttpError(400, 'Missing ?code');
+    const provider = oauth.providerFor(t, this.env);
+    const granted = await oauth.exchangeCode(provider, { code, redirectUri: pending.redirectUri, codeVerifier: pending.verifier, fetch: this.fetch });
+    tokens.saveTokens(this.store, pending.channelId, t, granted, this.env);
+    const ch = this.getChannel(pending.channelId);
+    ch.oauth = { connectedAt: now(), scopes: granted.scopes };
+    ch.updatedAt = now(); this.store.put('channels', ch);
+    return { channelId: ch.id, connected: true, expiresAt: granted.expiresAt, scopes: granted.scopes };
+  }
+  disconnectChannel(cid) {
+    const ch = this.getChannel(cid);
+    const had = this.store.del('tokens', cid);
+    ch.oauth = null; ch.updatedAt = now(); this.store.put('channels', ch);
+    return { channelId: cid, disconnected: had };
+  }
+  /** A usable access token for an OAuth channel; refreshes it under a lease when it is about to expire. */
+  async accessTokenFor(channel) {
+    const doc = this.store.get('tokens', channel.id);
+    if (!doc) return null;
+    if (doc.status === 'needs_reauth') throw new Error('Reconnect this channel: the token expired and could not be refreshed');
+    if (!doc.tokenExpiresAt || Date.parse(doc.tokenExpiresAt) - Date.now() > 60000) {
+      return tokens.readTokens(this.store, channel.id, this.env).accessToken;
+    }
+    // Providers rotate the refresh token, so only one refresh may run at a time.
+    const claimed = this.store.update('tokens', channel.id, (d) => {
+      if (!d) return null;
+      if (d.refreshing && Date.parse(d.refreshing.expiresAt) > Date.now()) return null;
+      d.refreshing = { owner: this.instanceId, expiresAt: new Date(Date.now() + 60000).toISOString() };
+      return d;
+    });
+    if (!claimed) throw new Error('A token refresh is already running for this channel — try again shortly');
+    try {
+      const current = tokens.readTokens(this.store, channel.id, this.env);
+      const provider = oauth.providerFor(current.provider, this.env);
+      const next = await oauth.refreshTokens(provider, { refreshToken: current.refreshToken, fetch: this.fetch });
+      tokens.saveTokens(this.store, channel.id, current.provider, next, this.env);
+      return next.accessToken;
+    } catch (err) {
+      this.store.update('tokens', channel.id, (d) => { if (!d) return null; d.refreshing = null; d.status = 'needs_reauth'; return d; });
+      throw new Error(`Could not refresh the ${channel.type} token: ${redact(err.message, this.env)}`, { cause: err });
+    }
   }
 
   get sandbox() { return String(this.env.SANDBOX_MODE || '').toLowerCase() === 'true'; }
 
   // ---------- channels ----------
-  channelView(c) { return { ...c, credentials: drivers.credentialStatus(c, this.env) }; }
+  channelView(c) {
+    const credentials = drivers.credentialStatus(c, this.env);
+    const view = { ...c, credentials, capabilities: platforms.capabilities(c.type) };
+    const token = tokens.publicView(this.store.get('tokens', c.id));
+    if (token) view.credentials = { ...credentials, ...token, ready: !token.needsReauth };
+    return view;
+  }
   listChannels() { return this.store.all('channels').sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((c) => this.channelView(c)); }
   getChannel(cid) { const c = this.store.get('channels', cid); if (!c) throw new HttpError(404, 'Channel not found'); return c; }
   /** Every channel check lives here so create and update cannot drift apart (OP-13). */
@@ -95,6 +191,8 @@ class OpenPost {
     if (!p.content || typeof p.content !== 'string' || !p.content.trim()) throw new HttpError(400, 'content is required');
     if (!Array.isArray(p.channelIds)) throw new HttpError(400, 'channelIds must be an array');
     for (const cid of p.channelIds) if (!this.store.get('channels', cid)) throw new HttpError(400, `Unknown channel: ${cid}`);
+    if (!Array.isArray(p.media)) throw new HttpError(400, 'media must be an array of asset ids');
+    for (const aid of p.media) if (!this.store.get('assets', aid)) throw new HttpError(400, `Unknown media asset: ${aid}`);
     if (!STATUSES.includes(p.status)) throw new HttpError(400, `status must be one of ${STATUSES.join(', ')}`);
     if (p.status === 'scheduled') {
       if (!p.channelIds.length) throw new HttpError(400, 'A scheduled post needs at least one channel');
@@ -109,7 +207,7 @@ class OpenPost {
       id: id('post'), content: b.content, platformOverrides: b.platformOverrides || {},
       channelIds: Array.isArray(rawIds) ? [...new Set(rawIds)] : rawIds, // one target per channel (OP-15)
       scheduledFor: b.scheduledFor ? toIsoDate(b.scheduledFor) : now(),
-      status, tags: b.tags || [], source: b.source || 'manual', evergreen: !!b.evergreen,
+      status, tags: b.tags || [], media: Array.isArray(b.media) ? [...new Set(b.media)] : [], source: b.source || 'manual', evergreen: !!b.evergreen,
       attempts: 0, deliveries: [], lastError: null, meta: b.meta || {}, createdAt: now(), updatedAt: now(), publishedAt: null,
     };
     this.validatePost(p); this.store.put('posts', p); return p;
@@ -120,6 +218,7 @@ class OpenPost {
     if ('status' in b && !CLIENT_STATUSES.includes(b.status)) throw new HttpError(400, `status can only be set to ${CLIENT_STATUSES.join(' or ')}`);
     if ('scheduledFor' in b) p.scheduledFor = toIsoDate(b.scheduledFor);
     for (const k of ['content', 'platformOverrides', 'channelIds', 'status', 'tags', 'evergreen']) if (k in b) p[k] = b[k];
+    if (Array.isArray(b.media)) p.media = [...new Set(b.media)];
     if (Array.isArray(p.channelIds)) p.channelIds = [...new Set(p.channelIds)];
     if (b.status === 'scheduled') { p.attempts = 0; p.lastError = null; }
     p.updatedAt = now(); this.validatePost(p); this.store.put('posts', p); return p;
@@ -128,6 +227,23 @@ class OpenPost {
     const p = this.getPost(pid);
     if (this.inFlight.has(pid) || this.leaseActive(p)) throw new HttpError(409, 'Post is currently publishing');
     this.store.del('posts', pid); return { deleted: pid };
+  }
+
+  /**
+   * Per-channel checks for a post without publishing anything (W5).
+   * `POST /api/posts/:id/validate` answers from here; the dashboard can block a bad post
+   * before it is scheduled.
+   */
+  preflightPost(pid) {
+    const post = this.getPost(pid);
+    const channels = [...new Set(post.channelIds)].map((cid) => {
+      const ch = this.store.get('channels', cid);
+      if (!ch) return { channelId: cid, channelType: null, ok: false, errors: ['Channel was deleted'] };
+      const errors = platforms.validateForChannel(ch, { ...post, media: this.resolveMedia(post) });
+      if (ch.enabled === false) errors.push(`${ch.name} is disabled`);
+      return { channelId: cid, channelType: ch.type, ok: errors.length === 0, errors };
+    });
+    return { postId: post.id, ok: channels.every((c) => c.ok), channels };
   }
 
   // ---------- publishing lease (durable lock) ----------
@@ -200,8 +316,24 @@ class OpenPost {
         const progress = (post.progress && post.progress[cid]) || null;
         let result;
         try {
-          const r = await drivers.publish(ch, post, {
-            env: this.env, fetch: this.fetch, sandbox: this.sandbox, progress,
+          const sendPost = { ...post, media: this.resolveMedia(post) };
+          // Per-platform checks first: a post that cannot fit this channel never reaches the network (W5).
+          const problems = platforms.validateForChannel(ch, sendPost);
+          if (problems.length) throw new Error(problems.join(' | '));
+          const accessToken = this.store.get('tokens', cid) ? await this.accessTokenFor(ch) : null;
+          // A previous attempt timed out after sending: ask the platform before sending again (RC2.4).
+          const last = [...post.deliveries].reverse().find((d) => d.channelId === cid);
+          const found = last && last.unknown ? await drivers.reconcile(ch, sendPost, { env: this.env, fetch: this.fetch, accessToken }) : null;
+          if (found) {
+            result = { channelId: cid, channelType: ch.type, ok: true, sandbox: false, remoteId: found.remoteId || null, remoteIds: null, url: found.url || null, reconciled: true, at };
+            results.push(result);
+            const saved = this.commitLease(pid, fence, (p) => { p.deliveries.push(result); if (p.progress) delete p.progress[cid]; });
+            if (!saved) throw new HttpError(409, 'Publish lease was lost');
+            post = saved;
+            continue;
+          }
+          const r = await drivers.publish(ch, sendPost, {
+            env: this.env, fetch: this.fetch, sandbox: this.sandbox, progress, accessToken,
             // Checkpoint each irreversible step (e.g. one tweet of a thread) as soon as it happens.
             onProgress: async (partial) => {
               const saved = this.commitLease(pid, fence, (p) => { p.progress = { ...(p.progress || {}), [cid]: partial }; });
@@ -212,6 +344,7 @@ class OpenPost {
           result = { channelId: cid, channelType: ch.type, ok: true, sandbox: !!r.sandbox, remoteId: r.remoteId || null, remoteIds: r.remoteIds || null, url: r.url || null, at };
         } catch (err) {
           result = { channelId: cid, channelType: ch.type, ok: false, error: redact(err.message, this.env), at };
+          if (/timed out after/.test(err.message)) result.unknown = true; // the request may have reached the platform
         }
         results.push(result);
         // Persist the outcome of this channel straight away, so a crash before the next channel

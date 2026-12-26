@@ -23,6 +23,8 @@ Use LinkedIn's OAuth 2.0 authorization code flow. The developer portal's **OAuth
 ```env
 LINKEDIN_ACCESS_TOKEN=...
 LINKEDIN_AUTHOR_URN=urn:li:person:abc123
+# optional — the API version sent as LinkedIn-Version (default 202606)
+LINKEDIN_VERSION=202606
 ```
 
 Restart, then add a channel of type `linkedin`.
@@ -30,6 +32,7 @@ Restart, then add a channel of type `linkedin`.
 ## Notes
 
 - The limit is **3000 characters**. Longer posts are rejected.
+- **Images:** upload the file with `POST /api/media` and attach it (`"media": ["asset_…"]`). Open Post calls `POST https://api.linkedin.com/rest/images?action=initializeUpload` (header `LinkedIn-Version`), PUTs the bytes to the returned `uploadUrl`, and posts with `shareMediaCategory: "IMAGE"` and the `urn:li:image:…` URN. Up to 9 images; video is not uploaded yet (`video upload is not implemented yet`).
 - The post ID comes from the response body or the `x-restli-id` header, and the link is `https://www.linkedin.com/feed/update/<id>`.
 - LinkedIn access tokens expire (typically after 60 days). When publishing starts failing with `HTTP 401`, generate a new token, update `.env` and restart.
 - Posting as an organization requires the token's user to be an admin of that page.

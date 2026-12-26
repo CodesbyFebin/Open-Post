@@ -7,9 +7,12 @@ async function publishFoo(channel, post, { fetch, env }) → { remoteId, url, ..
 ```
 
 - `channel`: `{ id, type, name, handle, envPrefix, config, enabled }`
-- `post`: `{ id, content, platformOverrides, tags, scheduledFor, ... }`
+- `post`: `{ id, content, platformOverrides, tags, scheduledFor, media: [...] }` — media items carry `{ id, kind, bytes, sha256, path, url, contentType }`
 - `fetch`: always use the injected one, so tests can fake it
 - `env`: read secrets through `envFor(channel, env)`
+- `accessToken`: the OAuth access token for the channel when it is connected that way (`undefined` otherwise) — `const token = accessToken || get('ACCESS_TOKEN')`
+- `progress` / `onProgress`: checkpoint a multi-step publish (a thread) so a retry resumes instead of reposting
+- an optional `reconcile(channel, post, opts)` in `RECONCILERS`: called before a retry when the previous attempt timed out (`unknown: true`); return `{ remoteId, url }` when the post is already there, `null` when it is safe to send again
 
 ## Step by step (example: Mastodon)
 
@@ -30,6 +33,14 @@ async function publishMastodon(channel, post, { fetch, env }) {
 }
 ```
 
+**1b. Register its capabilities** in `src/platforms.js` — one entry per type:
+
+```js
+mastodon: { label: 'Mastodon', textLimit: 500, thread: false, media: ['image', 'video'], maxMedia: 4, maxMediaBytes: 16 * 1024 * 1024 },
+```
+
+That entry is what `validateForChannel()` checks, what `GET /api/config` serves and what the composer counts against. Read the limit from `capabilities('mastodon')` in the driver instead of writing the number twice.
+
 **2. Register it** in the three tables at the top of the file, and in `DRIVERS`:
 
 ```js
@@ -40,7 +51,7 @@ const DRIVERS = { ..., mastodon: publishMastodon };
 
 `TYPES` comes from `DEFAULT_PREFIX`, so the API validation, `/api/config` and the dashboard's type picker pick the new type up automatically.
 
-**3. Test it** in `test/drivers.test.js`:
+**3. Test it** in `test/drivers.test.js` (and its limits in `test/platforms.test.js`):
 
 ```js
 test('Mastodon driver posts a status', async () => {

@@ -49,6 +49,7 @@ Second post, sent as a reply to the first
 
 Through the API you can also send `platformOverrides.x.thread: ["part 1", "part 2"]`.
 - The delivery records every post ID (`remoteIds`) and a link to the first post: `https://x.com/i/status/<id>`.
+- **Images and GIFs:** upload the file with `POST /api/media` and attach it (`"media": ["asset_…"]`). Open Post sends it to `POST https://api.x.com/2/media/upload` with `media_category` `tweet_image` or `tweet_gif` and puts the returned ids on the first tweet only. The upload uses the same auth as posting (OAuth 1.0a or the OAuth 2.0 user token — an app-only Bearer token is not accepted by X for media). Video is not uploaded yet: validation refuses it with `video upload is not implemented yet`.
 
 ## Errors you may see
 
